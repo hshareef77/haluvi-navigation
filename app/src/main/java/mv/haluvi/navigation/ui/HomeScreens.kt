@@ -6,6 +6,8 @@ import android.widget.TextView
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import mv.haluvi.navigation.AppGraph
+import mv.haluvi.navigation.core.Geo
+import mv.haluvi.navigation.nav.Phrases
 import mv.haluvi.navigation.nav.Destination
 import mv.haluvi.navigation.nav.NearbyItem
 import mv.haluvi.navigation.nav.Surroundings
@@ -66,27 +68,44 @@ fun whereAmI(host: MainActivity) {
     host.scope.launch { host.speak(WhereAmI.describe()) }
 }
 
-/** While navigating: next action, distance left, guidance kind; Repeat, What's in this direction, More details, Stop. */
+/** Islands near the straight line from here to the destination, in order, nearest first (for island trips). */
+fun islandsOnTheWay(lat: Double, lon: Double, destKey: String?, dLat: Double, dLon: Double): List<mv.haluvi.navigation.data.Island> {
+    val g = AppGraph
+    val total = Geo.distance(lat, lon, dLat, dLon)
+    if (total < 500) return emptyList()
+    val here = g.shapes.islandAt(lat, lon)?.key
+    return (g.islands.allIslands + g.shapes.extras).asSequence()
+        .filter { it.key != destKey && it.key != here }
+        .filter { Geo.distanceToSegment(it.lat, it.lon, lat, lon, dLat, dLon) <= 1500 }
+        .map { it to Geo.distance(lat, lon, it.lat, it.lon) }
+        .filter { (isl, d) -> d < total && Geo.distance(isl.lat, isl.lon, dLat, dLon) < total }
+        .sortedBy { it.second }
+        .map { it.first }.distinctBy { it.key }.toList()
+}
+
+/**
+ * While navigating, the same layout for places and islands: title, a large Next card, a progress line,
+ * Repeat and Where is it?, Route steps (places) or Islands on the way (islands), and a bar fixed at the bottom
+ * with More and Stop.
+ */
 class NavigationScreen : Screen() {
-    private var instruction: TextView? = null
-    private var distance: TextView? = null
-    private var guidance: TextView? = null
-    private var islandLine: TextView? = null
+    private var next: TextView? = null
+    private var progress: TextView? = null
     private var wasActive = false
 
     override fun create(): View {
         val g = AppGraph
         val nav = g.nav
-        val (scroll, ui) = UiBuilder.scrolling(host)
         val t = nav.target
         wasActive = t != null
         if (t == null) {
+            val (scroll, ui) = UiBuilder.scrolling(host)
             titleView = ui.title(nav.lastArrivalText.ifBlank { "Navigation stopped" })
-            instruction = null; distance = null; guidance = null; islandLine = null
+            next = null; progress = null
             val last = nav.lastArrived
             if (last != null && last.kind == mv.haluvi.navigation.nav.NavKind.PLACE &&
                 (last.placeId == null || g.store.byId(last.placeId) == null) && g.store.findDuplicate(last.name, last.lat, last.lon) == null) {
-                ui.button("Save ${last.name} to my places") {
+                ui.button("Save ${last.name} to my places", color = UiColors.BUTTON_ON) {
                     g.store.add(mv.haluvi.navigation.data.SavedLocation(mv.haluvi.navigation.data.SavedLocation.newId(), last.name, last.lat, last.lon))
                     host.speak("Saved."); rebuild()
                 }
@@ -94,8 +113,7 @@ class NavigationScreen : Screen() {
             val start = nav.lastStart
             if (last != null && start != null) {
                 ui.button("Go back to start") {
-                    val kind = last.kind
-                    val back = if (kind == mv.haluvi.navigation.nav.NavKind.ISLAND) {
+                    val back = if (last.kind == mv.haluvi.navigation.nav.NavKind.ISLAND) {
                         g.islands.nearest(start.lat, start.lon)?.island?.let { Destination.of(it) }
                     } else Destination("your starting point", start.lat, start.lon, mv.haluvi.navigation.nav.NavKind.PLACE)
                     if (back != null) { nav.start(back); rebuild() }
@@ -104,31 +122,82 @@ class NavigationScreen : Screen() {
             ui.button("Home") { host.showHome() }
             return scroll
         }
+        val (root, ui, bar) = UiBuilder.withBottomBar(host)
+        val isIsland = t.kind == mv.haluvi.navigation.nav.NavKind.ISLAND
         titleView = ui.title("Going to ${t.name}")
-        instruction = ui.info(nav.instructionText.ifBlank { "Starting." })
-        distance = ui.info(nav.distanceText.ifBlank { "Waiting for GPS." })
-        islandLine = if (t.kind == mv.haluvi.navigation.nav.NavKind.ISLAND) ui.info(g.islandWatcher.lastMessage.ifBlank { "Island stops will be announced." }) else null
+        next = ui.card(nextText())
+        progress = ui.info(progressText())
         ui.row(
             "Repeat" to { host.speak(nav.repeatText()) },
             "Where is it?" to { host.speak(nav.whereIsItText()) }
         )
-        if (t.kind == mv.haluvi.navigation.nav.NavKind.PLACE) ui.button("Route steps") {
+        if (isIsland) ui.button("Islands on the way") {
+            val f = g.location.fix
+            if (f == null) { host.speak("Waiting for GPS."); return@button }
+            val list = islandsOnTheWay(f.lat, f.lon, t.islandKey, t.lat, t.lon)
+            host.show { TextScreen("Islands on the way to ${t.name}",
+                if (list.isEmpty()) listOf("No other islands near the way.")
+                else list.mapIndexed { i, isl -> "${i + 1}. ${isl.spokenName}, ${Phrases.distance(Geo.distance(f.lat, f.lon, isl.lat, isl.lon))}" }) }
+        } else ui.button("Route steps") {
             val loc = t.placeId?.let { g.store.byId(it) }
                 ?: mv.haluvi.navigation.data.SavedLocation(mv.haluvi.navigation.data.SavedLocation.newId(), t.name, t.lat, t.lon, 0.0)
             host.show { RouteStepsScreen(loc, null, null, forNavigation = true) }
         }
-        ui.button("What's in this direction") { host.speak(Surroundings.inDirection()) }
-        ui.button("More details") { host.show { DetailsScreen() } }
-        ui.button("Stop navigation", color = UiColors.BUTTON_STOP) { nav.stop(); host.showHome() }
-        return scroll
+        bar.row(
+            "More" to {
+                val s = g.settings
+                val opts = arrayListOf<Pair<String, () -> Unit>>(
+                    "What's in this direction" to { host.speak(Surroundings.inDirection()) }
+                )
+                if (!isIsland) opts.add("Travel: ${s.travelMode.label}. Switch" to {
+                    s.travelMode = if (s.travelMode == mv.haluvi.navigation.data.TravelMode.WALKING) mv.haluvi.navigation.data.TravelMode.DRIVING
+                        else mv.haluvi.navigation.data.TravelMode.WALKING
+                    nav.refreshRoute(); host.say("Travel: ${s.travelMode.label}"); host.back()
+                })
+                opts.add("Details: speed, GPS, compass, route" to { host.show { DetailsScreen() } })
+                host.show { ChoiceScreen("More", t.name, opts) }
+            },
+            "Stop" to { nav.stop(); host.showHome() }
+        )
+        return root
+    }
+
+    private var islandCacheMs = 0L
+    private var islandCache: mv.haluvi.navigation.data.Island? = null
+
+    /** Places: the next turn. Islands: the next island on the way, else the direction. */
+    private fun nextText(): String {
+        val g = AppGraph
+        val nav = g.nav
+        val t = nav.target ?: return ""
+        if (t.kind == mv.haluvi.navigation.nav.NavKind.ISLAND) {
+            val f = g.location.fix
+            val nowMs = android.os.SystemClock.elapsedRealtime()
+            if (f != null && nowMs - islandCacheMs > 3000) {
+                islandCacheMs = nowMs
+                islandCache = islandsOnTheWay(f.lat, f.lon, t.islandKey, t.lat, t.lon).firstOrNull()
+            }
+            val nextIsl = islandCache
+            if (f != null && nextIsl != null) return "Next island: ${nextIsl.name}, ${Phrases.distance(Geo.distance(f.lat, f.lon, nextIsl.lat, nextIsl.lon))}, " +
+                Phrases.where(g.compass.heading, Geo.bearing(f.lat, f.lon, nextIsl.lat, nextIsl.lon)) + "."
+        }
+        return nav.instructionText.ifBlank { "Starting." }
+    }
+
+    /** "73 meters left, about 1 minute. Step 2 of 4." */
+    private fun progressText(): String {
+        val nav = AppGraph.nav
+        val r = nav.route
+        val step = if (r != null && nav.target?.kind == mv.haluvi.navigation.nav.NavKind.PLACE && r.steps.size > 1)
+            " Step ${minOf(nav.stepIndex + 1, r.steps.size)} of ${r.steps.size}." else ""
+        return nav.distanceText.ifBlank { "Waiting for GPS." } + step
     }
 
     override fun onLive() {
         val nav = AppGraph.nav
         if (nav.isActive != wasActive) { rebuild(); return }
-        instruction?.text = nav.instructionText.ifBlank { "Starting." }
-        distance?.text = nav.distanceText.ifBlank { "Waiting for GPS." }
-        islandLine?.text = AppGraph.islandWatcher.lastMessage.ifBlank { "Island stops will be announced." }
+        next?.text = nextText()
+        progress?.text = progressText()
     }
 }
 
@@ -163,21 +232,33 @@ class ExploreScreen : Screen() {
 
     override fun create(): View {
         val ex = AppGraph.explore
+        if (ex.active) {
+            // Running: the same layout as navigation, with More and Stop fixed at the bottom.
+            val (root, ui, bar) = UiBuilder.withBottomBar(host)
+            titleView = ui.title("Exploring")
+            road = ui.card(ex.roadText.ifBlank { "Road: not known yet." })
+            status = ui.info(ex.statusText)
+            last = ui.info(if (ex.lastSpoken.isBlank()) "Last: nothing yet." else "Last: ${ex.lastSpoken}")
+            roadsNote = ui.info(roadsNoteText()).also { it.visibility = if (roadsNoteText().isEmpty()) View.GONE else View.VISIBLE }
+            ui.button("What's around me") { host.show { AroundMeScreen() } }
+            bar.row(
+                "More" to { host.show { ChoiceScreen("More", "Explore", listOf(
+                    "What's in this direction" to { host.speak(Surroundings.inDirection()) },
+                    "My roads" to { host.show { MyRoadsScreen() } }
+                )) } },
+                "Stop Explore" to { ex.toggle(); rebuild() }
+            )
+            return root
+        }
         val (scroll, ui) = UiBuilder.scrolling(host)
         titleView = ui.title("Explore")
-        ui.button(if (ex.active) "Stop Explore" else "Start Explore", color = if (ex.active) UiColors.BUTTON_STOP else UiColors.BUTTON_ON) {
+        ui.button("Start Explore", color = UiColors.BUTTON_ON) {
             if (!host.hasLocationPermission()) { host.requestPermissionsIfNeeded(); return@button }
             ex.toggle(); rebuild()
         }
-        if (ex.active) {
-            status = ui.info(ex.statusText)
-            road = ui.info(ex.roadText.ifBlank { "Road: not known yet." })
-            last = ui.info(if (ex.lastSpoken.isBlank()) "Last: nothing yet." else "Last: ${ex.lastSpoken}")
-        } else {
-            status = null; road = null; last = null
-            ui.info("Speaks your road, intersections and places as you pass them.")
-        }
-        roadsNote = ui.info(roadsNoteText())
+        status = null; road = null; last = null
+        ui.info("Speaks your road, intersections and places as you pass them.")
+        roadsNote = ui.info(roadsNoteText()).also { it.visibility = if (roadsNoteText().isEmpty()) View.GONE else View.VISIBLE }
         ui.button("What's around me") { host.show { AroundMeScreen() } }
         ui.button("My roads") { host.show { MyRoadsScreen() } }
         ui.button("Back") { host.back() }

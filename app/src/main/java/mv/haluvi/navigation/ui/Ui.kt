@@ -100,6 +100,16 @@ class UiBuilder(val ctx: Context, val root: LinearLayout) {
         return t
     }
 
+    /** The main line of a running screen (next turn, next stop): larger text for low vision. */
+    fun card(text: String): TextView {
+        val t = info(text)
+        t.textSize = 23f
+        t.setTypeface(null, Typeface.BOLD)
+        t.setPadding(ctx.dp(14), ctx.dp(16), ctx.dp(14), ctx.dp(16))
+        t.background = roundedBg(ctx, 0xFF1F3B57.toInt(), 14, UiColors.STROKE)
+        return t
+    }
+
     private fun styleButton(b: Button, text: String, color: Int, stroke: Int?) {
         b.text = text
         b.isAllCaps = false
@@ -197,6 +207,26 @@ class UiBuilder(val ctx: Context, val root: LinearLayout) {
         fun vertical(ctx: Context, padDp: Int = 10): LinearLayout = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(ctx.dp(padDp), ctx.dp(6), ctx.dp(padDp), ctx.dp(6))
+        }
+
+        /**
+         * A running screen (navigation, ride, Explore): scrolling content and a bar fixed at the bottom of the screen
+         * (for example More and Stop), always in the same place. Screen readers reach the bar last.
+         */
+        fun withBottomBar(ctx: Context): Triple<View, UiBuilder, UiBuilder> {
+            val root = LinearLayout(ctx)
+            root.orientation = LinearLayout.VERTICAL
+            root.setBackgroundColor(UiColors.BG)
+            val scroll = ScrollView(ctx)
+            scroll.isFillViewport = true
+            val content = vertical(ctx)
+            scroll.addView(content)
+            root.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+            val bar = vertical(ctx)
+            bar.setBackgroundColor(0xFF0B1218.toInt())
+            bar.setPadding(ctx.dp(8), ctx.dp(6), ctx.dp(8), ctx.dp(8))
+            root.addView(bar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            return Triple(root, UiBuilder(ctx, content), UiBuilder(ctx, bar))
         }
 
         /** A simple scrolling screen: returns the scroll view and a builder for its content. */

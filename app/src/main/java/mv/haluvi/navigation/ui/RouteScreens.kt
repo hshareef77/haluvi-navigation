@@ -177,64 +177,100 @@ class StopOptionsScreen(private val routeId: String, private val index: Int) : S
     }
 }
 
-/** While travelling with a route. */
+/**
+ * While riding a bus, ferry or your own route, in the same layout as navigation: title, a large Next card,
+ * a progress line, Repeat and Where am I, and a bar fixed at the bottom with More and Stop ride.
+ */
 class RouteTripScreen : Screen() {
     private var next: TextView? = null
-    private var last: TextView? = null
+    private var progress: TextView? = null
     private var wasActive = false
 
     override fun create(): View {
         val trip = AppGraph.routeTrip
-        val (scroll, ui) = UiBuilder.scrolling(host)
         val r = trip.route
         wasActive = r != null
         if (r == null) {
-            titleView = ui.title(trip.lastMessage.ifBlank { "Route stopped" })
-            next = null; last = null
+            val (scroll, ui) = UiBuilder.scrolling(host)
+            titleView = ui.title(trip.lastMessage.ifBlank { "Ride stopped" })
+            next = null; progress = null
+            ui.button("Back") { host.back() }
             ui.button("Home") { host.showHome() }
             return scroll
         }
-        titleView = ui.title("Route: ${r.name}")
-        next = ui.info(trip.repeatText())
-        last = ui.info(if (trip.lastMessage.isBlank()) "Last: nothing yet." else "Last: ${trip.lastMessage}")
-        ui.button("Repeat") { host.speak(trip.repeatText()) }
-        ui.button("Where am I") { whereAmI(host) }
+        val (root, ui, bar) = UiBuilder.withBottomBar(host)
+        titleView = ui.title("Riding ${r.name}" + (trip.targetStop?.let { " to ${it.name}" } ?: ""))
+        next = ui.card(nextText())
+        progress = ui.info(progressText())
+        ui.row(
+            "Repeat" to { host.speak(trip.repeatText()) },
+            "Where am I" to { whereAmI(host) }
+        )
+        ui.button("Back to routes") { host.back() }
+        bar.row(
+            "More" to { host.show { ChoiceScreen("More", r.name, moreOptions()) } },
+            "Stop ride" to { trip.stop(); rebuild() }
+        )
+        return root
+    }
+
+    /** "Next stop: Jetty No. 5, 300 meters." */
+    private fun nextText(): String {
+        val trip = AppGraph.routeTrip
+        val n = trip.nextStop ?: return trip.lastMessage.ifBlank { "Starting." }
+        val f = AppGraph.location.fix
+        val d = f?.let { ", " + Phrases.distance(stopDistance(n, it.lat, it.lon)) } ?: ""
+        return (if (trip.nextIndex == trip.targetIndex) "Your stop is next: " else "Next stop: ") + n.name + d + "."
+    }
+
+    /** "4 stops left. Your stop: Maaveyo Magu." */
+    private fun progressText(): String {
+        val trip = AppGraph.routeTrip
+        val t = trip.targetStop ?: return ""
+        val left = trip.stopsLeft
+        return (if (left == 1) "1 stop left." else "$left stops left.") + " Your stop: ${t.name}."
+    }
+
+    /** The last announcement, and fixing a bus route on a ride (saved for your next rides). */
+    private fun moreOptions(): List<Pair<String, () -> Unit>> {
+        val trip = AppGraph.routeTrip
+        val opts = ArrayList<Pair<String, () -> Unit>>()
+        opts.add("Last announcement" to { host.speak(trip.lastMessage.ifBlank { "Nothing yet." }) })
         val bus = trip.busRouteId?.let { AppGraph.busRoutes.byId(it) }
         if (bus != null && !bus.isFerry) {
-            // Fixing the bus route on a ride: saved for your next rides.
-            ui.button("A stop is missing here: add it") {
+            opts.add("A stop is missing here: add it" to {
                 val f = AppGraph.location.fix
-                if (f == null || f.accuracy > 40) { host.speak("GPS is not accurate enough. Try again in a moment."); return@button }
-                val near = AppGraph.store.nearest(f.lat, f.lon, category = "bus").firstOrNull()?.takeIf { it.distance <= 40 }?.loc
-                val at = (trip.busOnIndex + trip.nextIndex).coerceIn(0, bus.stops.size)
-                fun add(n: String, lat: Double, lon: Double) {
-                    bus.stops.add(at, mv.haluvi.navigation.data.BusStop(n, lat, lon)); AppGraph.busRoutes.changed(bus)
-                    host.speak("Added $n to ${routeTitle(bus)}. It is used from your next ride.")
+                if (f == null || f.accuracy > 40) host.speak("GPS is not accurate enough. Try again in a moment.")
+                else {
+                    val near = AppGraph.store.nearest(f.lat, f.lon, category = "bus").firstOrNull()?.takeIf { it.distance <= 40 }?.loc
+                    val at = (trip.busOnIndex + trip.nextIndex).coerceIn(0, bus.stops.size)
+                    fun add(n: String, lat: Double, lon: Double) {
+                        bus.stops.add(at, mv.haluvi.navigation.data.BusStop(n, lat, lon)); AppGraph.busRoutes.changed(bus)
+                        host.speak("Added $n to ${routeTitle(bus)}. It is used from your next ride.")
+                    }
+                    if (near != null) { add(near.name, near.lat, near.lon); host.back() }
+                    else host.show { TextInputScreen("Stop name", "Stop name", "") { n -> add(n, f.lat, f.lon); host.back(); host.back() } }
                 }
-                if (near != null) add(near.name, near.lat, near.lon)
-                else host.show { TextInputScreen("Stop name", "Stop name", "") { n -> add(n, f.lat, f.lon); host.back() } }
-            }
+            })
             trip.nextStop?.let { ns ->
-                ui.button("The next stop, ${ns.name}, is wrong: remove it") {
-                    host.show { ConfirmScreen("Remove ${ns.name} from ${bus.title}? It is used from your next ride.", "Remove") {
+                opts.add("The next stop, ${ns.name}, is wrong: remove it" to {
+                    host.show { ConfirmScreen("Remove ${ns.name} from ${routeTitle(bus)}? It is used from your next ride.", "Remove") {
                         val at = trip.busOnIndex + trip.nextIndex
                         if (bus.stops.getOrNull(at)?.name == ns.name) { bus.stops.removeAt(at); AppGraph.busRoutes.changed(bus); host.speak("Removed.") }
-                        else host.speak("This route was changed. Remove the stop in Bus routes.")
-                        host.back()
+                        else host.speak("This route was changed. Remove the stop in the route's stops.")
+                        host.back(); host.back()
                     } }
-                }
+                })
             }
         }
-        ui.button("Stop ride", color = UiColors.BUTTON_STOP) { trip.stop(); rebuild() }
-        ui.button("Back") { host.back() }
-        return scroll
+        return opts
     }
 
     override fun onSecond() {
         val trip = AppGraph.routeTrip
         if (trip.active != wasActive) { rebuild(); return }
-        next?.text = trip.repeatText()
-        last?.text = if (trip.lastMessage.isBlank()) "Last: nothing yet." else "Last: ${trip.lastMessage}"
+        next?.text = nextText()
+        progress?.text = progressText()
     }
 }
 
