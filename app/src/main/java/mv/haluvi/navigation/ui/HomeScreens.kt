@@ -99,49 +99,11 @@ class NavigationScreen : Screen() {
         val t = nav.target
         wasActive = t != null
         if (t == null) {
+            // Stopped or arrived: back to the Places or Islands screen with the same destination.
             val (scroll, ui) = UiBuilder.scrolling(host)
             titleView = ui.title(nav.lastArrivalText.ifBlank { "Navigation stopped" })
             next = null; progress = null
-            // One press to go to the same place again.
-            nav.lastTarget?.let { lt ->
-                ui.button("Start again: ${lt.name}", color = UiColors.BUTTON_ON) {
-                    if (!host.hasLocationPermission()) { host.requestPermissionsIfNeeded(); return@button }
-                    nav.start(lt); rebuild()
-                }
-            }
-            val last = nav.lastArrived
-            if (last != null && last.kind == mv.haluvi.navigation.nav.NavKind.PLACE &&
-                (last.placeId == null || g.store.byId(last.placeId) == null) && g.store.findDuplicate(last.name, last.lat, last.lon) == null) {
-                ui.button("Save ${last.name} to my places", color = UiColors.BUTTON_ON) {
-                    g.store.add(mv.haluvi.navigation.data.SavedLocation(mv.haluvi.navigation.data.SavedLocation.newId(), last.name, last.lat, last.lon))
-                    host.speak("Saved."); rebuild()
-                }
-            }
-            val arrivedPlace = last?.takeIf { it.kind == mv.haluvi.navigation.nav.NavKind.PLACE }?.placeId?.let { g.store.byId(it) }
-            if (arrivedPlace != null) ui.button("Wrong side? Fix it") {
-                fun fix(side: String) {
-                    val f = g.location.freshFix(15_000)
-                    if (f == null || f.accuracy > 30) { host.speak("GPS is not accurate enough. Stand on the road in front of the place and try again."); return }
-                    placeAtSide(arrivedPlace, f, side); g.store.update(arrivedPlace)
-                    host.speak(if (side == "here") "Saved. ${arrivedPlace.name} is here." else "Saved. Next time: ${arrivedPlace.name} on your $side."); host.back()
-                }
-                host.show { ChoiceScreen("Where is ${arrivedPlace.name} really?",
-                    "Stand on the road in front of it, facing the way you walked. This fixes the place for every future trip.", listOf(
-                        "On my left" to { fix("left") },
-                        "On my right" to { fix("right") },
-                        "Here, in front of me" to { fix("here") }
-                    )) }
-            }
-            val start = nav.lastStart
-            if (last != null && start != null) {
-                ui.button("Go back to start") {
-                    val back = if (last.kind == mv.haluvi.navigation.nav.NavKind.ISLAND) {
-                        g.islands.nearest(start.lat, start.lon)?.island?.let { Destination.of(it) }
-                    } else Destination("your starting point", start.lat, start.lon, mv.haluvi.navigation.nav.NavKind.PLACE)
-                    if (back != null) { nav.start(back); rebuild() }
-                }
-            }
-            ui.button("Home") { host.showHome() }
+            android.os.Handler(android.os.Looper.getMainLooper()).post { if (!AppGraph.nav.isActive) openTripAfterNavigation(host) }
             return scroll
         }
         val (root, ui, bar) = UiBuilder.withBottomBar(host)
@@ -168,7 +130,16 @@ class NavigationScreen : Screen() {
                 host.show { RouteStepsScreen(loc, null, null, forNavigation = true) }
             }
         }
-        // One row at the bottom: Route steps (islands: Islands on the way), Where am I, Explore on or off, Stop.
+        // Two rows at the bottom. Upper: What's around me, Where is it?, Background. Lower: Route steps
+        // (islands: Islands on the way), Where am I, Explore on or off, Stop.
+        bar.row(
+            "What's around me" to { host.show { AroundMeScreen() } },
+            "Where is it?" to { host.speak(nav.whereIsItText()) },
+            "Background: ${if (g.settings.backgroundFeedback) "On" else "Off"}" to {
+                g.settings.backgroundFeedback = !g.settings.backgroundFeedback
+                host.say(if (g.settings.backgroundFeedback) "Background on: voice and alerts in other apps" else "Background off"); rebuild()
+            }
+        )
         bar.row(
             (if (isIsland) "Islands on the way" else "Route steps") to { routeSteps() },
             "Where am I" to { whereAmI(host) },
@@ -264,7 +235,13 @@ class ExploreScreen : Screen() {
             ui.button("What's around me") { host.show { AroundMeScreen() } }
             bar.row(
                 "More" to { host.show { ChoiceScreen("More", "Explore", listOf(
+                    "Background: ${if (AppGraph.settings.backgroundFeedback) "On" else "Off"}. Switch" to {
+                        val st = AppGraph.settings
+                        st.backgroundFeedback = !st.backgroundFeedback
+                        host.say(if (st.backgroundFeedback) "Background on" else "Background off"); host.back()
+                    },
                     "What's in this direction" to { host.speak(Surroundings.inDirection()) },
+                    "Places to announce" to { host.show { ExplorePlacesScreen() } },
                     "My roads" to { host.show { MyRoadsScreen() } }
                 )) } },
                 "Stop Explore" to { ex.toggle(); rebuild() }
@@ -281,6 +258,7 @@ class ExploreScreen : Screen() {
         ui.info("Speaks your road, intersections and places as you pass them.")
         roadsNote = ui.info(roadsNoteText()).also { it.visibility = if (roadsNoteText().isEmpty()) View.GONE else View.VISIBLE }
         ui.button("What's around me") { host.show { AroundMeScreen() } }
+        ui.button("Places to announce") { host.show { ExplorePlacesScreen() } }
         ui.button("My roads") { host.show { MyRoadsScreen() } }
         ui.button("Back") { host.back() }
         return scroll
@@ -368,4 +346,27 @@ class AroundMeScreen : Screen() {
     }
 
     override fun onDispose() { job?.cancel(); loading = false }
+}
+
+
+/** Explore: which kinds of places are announced as you pass them (also used during navigation). */
+class ExplorePlacesScreen : Screen() {
+    override fun create(): View {
+        val s = AppGraph.settings
+        val (scroll, ui) = UiBuilder.scrolling(host)
+        titleView = ui.title("Places to announce")
+        ui.info("Explore says these places as you pass them. Roads and intersections are always said. When driving, only important places and your own places.")
+        fun item(label: String, get: () -> Boolean, set: (Boolean) -> Unit) {
+            ui.button("$label: ${if (get()) "On" else "Off"}", color = if (get()) UiColors.BUTTON_ON else UiColors.BUTTON) {
+                set(!get()); host.say(if (get()) "On" else "Off"); rebuild()
+            }
+        }
+        item("Important: mosques, health, bus stops, ferry, banks, police, schools", { s.exploreImportant }) { s.exploreImportant = it }
+        item("My own places", { s.exploreMine }) { s.exploreMine = it }
+        item("Food: cafes and restaurants", { s.exploreFood }) { s.exploreFood = it }
+        item("Shops", { s.exploreShops }) { s.exploreShops = it }
+        item("Houses and other places", { s.exploreOther }) { s.exploreOther = it }
+        ui.button("Back") { host.back() }
+        return scroll
+    }
 }

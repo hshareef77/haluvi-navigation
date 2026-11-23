@@ -47,6 +47,12 @@ class Settings(context: Context) {
     /** Routes screen: "bus", "ferry" or "mine", and the filter of each type. */
     /** Voice and vibration while you use another app (navigation keeps running quietly when off). */
     var backgroundFeedback by bool("backgroundFeedback", false)
+    /** Explore: kinds of places announced as you pass them. */
+    var exploreImportant by bool("exploreImportant", true)
+    var exploreMine by bool("exploreMine", true)
+    var exploreFood by bool("exploreFood", true)
+    var exploreShops by bool("exploreShops", true)
+    var exploreOther by bool("exploreOther", false)
     var routeType by string("routeType", "bus")
     var routeFilterBus by string("routeFilterBus", "all")
     var routeFilterFerry by string("routeFilterFerry", "all")

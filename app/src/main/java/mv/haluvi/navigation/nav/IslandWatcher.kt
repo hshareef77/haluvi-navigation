@@ -153,7 +153,7 @@ class IslandWatcher(
         lastMessage = text
         // Background island alerts are something you turned on yourself, so they speak even in another app.
         speaker.speak(text, flush = flush, background = alertsOnly())
-        mv.haluvi.navigation.feedback.TripAlerts.alert(context, text)
+        mv.haluvi.navigation.feedback.TripAlerts.alert(context, text, force = alertsOnly())
     }
 
     fun reset() { visits.clear(); lastMessage = "" }

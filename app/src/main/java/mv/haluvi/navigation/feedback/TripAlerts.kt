@@ -20,8 +20,10 @@ object TripAlerts {
     private var id = 100
 
     /** Shows [text] as a notification when the app is not visible (voice is spoken by the caller). */
-    fun alert(context: Context, text: String) {
+    fun alert(context: Context, text: String, force: Boolean = false) {
         if (AppGraph.uiVisible) return
+        // Alert notifications follow the Background switch (island alerts you turned on yourself always show).
+        if (!force && !AppGraph.settings.backgroundFeedback) return
         runCatching {
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             if (Build.VERSION.SDK_INT >= 26) {

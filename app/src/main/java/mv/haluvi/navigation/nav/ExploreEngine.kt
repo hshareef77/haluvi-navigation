@@ -262,8 +262,7 @@ class ExploreEngine(
         val snap = snapToRoad(f, moving)
         if (snap != null) {
             currentRoadIndex = snap.first
-            val name = roads[snap.first].name
-            if (name.isBlank()) { roadText = "Road: unnamed road."; return false }
+            val name = roads[snap.first].name.ifBlank { "an unnamed road" }
             return acceptRoad(name, moving, strong = snap.second <= 8 && moving)
         }
         if (roads.isNotEmpty()) currentRoadIndex = -1
@@ -301,64 +300,123 @@ class ExploreEngine(
         return say("On $road.")
     }
 
+    /** The way you walk along your road: the road's direction nearest to your movement. */
+    private fun roadHeading(f: Fix): Double? {
+        val mv = f.bearing ?: return null
+        val rb = RoadDetector.roadDirectionAt(f) ?: return mv
+        return if (Geo.angleBetween(mv, rb) <= 90) rb else Geo.normalize(rb + 180)
+    }
+
+    /**
+     * Intersections on your road, said once about 25 m before (driving 80 m), with which way the roads go:
+     * "Crossing with Sosun Magu, 25 meters." / "Road on your left, Sosun Magu, 25 meters." / "Road on your right, 25 meters."
+     */
     private fun checkJunction(f: Fix): Boolean {
         val ri = currentRoadIndex
-        if (ri < 0 || f.bearing == null) return false
+        val heading = roadHeading(f) ?: return false
+        if (ri < 0) return false
         val driving = settings.travelMode == TravelMode.DRIVING || (f.speedMps ?: 0.0) >= 3.5
-        val maxD = if (driving) 120.0 else 50.0
+        val maxD = if (driving) 80.0 else 25.0
         var best: Junction? = null
         var bestD = Double.MAX_VALUE
         for (j in junctions) {
             if (ri !in j.roadIdx) continue
             val d = Geo.distance(f.lat, f.lon, j.lat, j.lon)
-            if (d < 8 || d > maxD) continue
-            if (Geo.angleBetween(f.bearing, Geo.bearing(f.lat, f.lon, j.lat, j.lon)) > 30) continue
+            if (d < 6 || d > maxD) continue
+            if (Geo.angleBetween(heading, Geo.bearing(f.lat, f.lon, j.lat, j.lon)) > 35) continue
             if (d < bestD) { bestD = d; best = j }
         }
         val j = best ?: return false
         if ((spokenJunctions[j.key] ?: 0L) > now - 180_000) return false
-        val others = j.roadIdx.filter { it != ri }.map { roads[it].name }.filter { it.isNotBlank() && !it.equals(confirmedRoad, true) }.distinct()
-        val text = if (others.isNotEmpty()) "Intersection with ${others.first()}, ${Phrases.distance(bestD)}." else "Intersection, ${Phrases.distance(bestD)}."
+        // Which way each other road leaves the intersection, seen from your direction.
+        val left = LinkedHashSet<String>(); val right = LinkedHashSet<String>()
+        var anyLeft = false; var anyRight = false
+        for (oi in j.roadIdx) {
+            if (oi == ri) continue
+            val r = roads[oi]
+            val idx = r.points.indexOfFirst { String.format(Locale.US, "%.6f,%.6f", it[0], it[1]) == j.key }
+            if (idx < 0) continue
+            for (n in listOf(idx - 1, idx + 1)) {
+                val p = r.points.getOrNull(n) ?: continue
+                val rel = -Geo.headingDifference(heading, Geo.bearing(j.lat, j.lon, p[0], p[1])) // positive = right
+                val name = r.name.takeIf { it.isNotBlank() && !it.equals(confirmedRoad, true) }
+                if (rel in 30.0..150.0) { anyRight = true; name?.let { right.add(it) } }
+                else if (rel in -150.0..-30.0) { anyLeft = true; name?.let { left.add(it) } }
+            }
+        }
+        val dist = Phrases.distance(bestD)
+        val text = when {
+            anyLeft && anyRight && (left.isEmpty() || right.isEmpty() || left.first() == right.first()) ->
+                "Crossing" + ((left + right).firstOrNull()?.let { " with $it" } ?: "") + ", $dist."
+            anyLeft && anyRight -> "Crossing: ${left.first()} on your left, ${right.first()} on your right, $dist."
+            anyLeft -> "Road on your left" + (left.firstOrNull()?.let { ", $it" } ?: "") + ", $dist."
+            anyRight -> "Road on your right" + (right.firstOrNull()?.let { ", $it" } ?: "") + ", $dist."
+            else -> return false // the road only continues (a bend), nothing to say
+        }
         if (say(text)) { spokenJunctions[j.key] = now; return true }
         return false
     }
 
     // ---------------- places ----------------
 
+    private val important = setOf("mosque", "health", "ferry", "bus", "bank", "police", "school", "airport")
+
     private fun priority(p: PlaceCandidate): Int = when {
         p.saved -> 0
-        p.categoryId in setOf("mosque", "health", "ferry") -> 1
-        p.categoryId in setOf("shop", "food", "school", "bank", "police", "hotel") -> 2
+        p.categoryId in important -> 1
+        p.categoryId in setOf("food", "shop") -> 2
         else -> 3
     }
 
+    /** The kinds of places you chose in the Explore screen (driving: only important and your own). */
+    private fun wanted(p: PlaceCandidate, driving: Boolean): Boolean {
+        if (p.saved) return settings.exploreMine
+        if (p.categoryId in important) return settings.exploreImportant
+        if (driving) return false
+        return when (p.categoryId) {
+            "food" -> settings.exploreFood
+            "shop" -> settings.exploreShops
+            else -> settings.exploreOther
+        }
+    }
+
+    /**
+     * Places are said when you pass them: beside you now (not ahead), with the side from the road direction.
+     * "Pharmacy, on your right." Within a few meters of the road line the side is not certain: "Pharmacy, here."
+     */
     private fun checkPlaces(f: Fix): Boolean {
-        val heading = f.bearing ?: return false
+        val heading = roadHeading(f) ?: return false
         val driving = settings.travelMode == TravelMode.DRIVING || (f.speedMps ?: 0.0) >= 3.5
-        val maxD = if (driving) 100.0 else 30.0
+        val maxSide = if (driving) 40.0 else 20.0
+        val ahead = if (driving) 25.0 else 8.0
+        val dest = nav.target
         val candidates = ArrayList<Triple<PlaceCandidate, Double, String>>()
         fun consider(p: PlaceCandidate) {
-            if (p.name.startsWith("Unnamed")) return
-            val d = Geo.distance(f.lat, f.lon, p.lat, p.lon)
-            if (d > maxD) return
+            if (p.name.startsWith("Unnamed") || !wanted(p, driving)) return
+            // Navigation already announces its destination.
+            if (dest != null && (p.name.equals(dest.name, true) || Geo.distance(p.lat, p.lon, dest.lat, dest.lon) < 5)) return
             if ((spokenPlaces[p.key] ?: 0L) > now - 600_000) return
-            val side = Geo.relativeSide(heading, Geo.bearing(f.lat, f.lon, p.lat, p.lon))
-            if (side == "behind") return
+            val d = Geo.distance(f.lat, f.lon, p.lat, p.lon)
+            val rel = Math.toRadians(-Geo.headingDifference(heading, Geo.bearing(f.lat, f.lon, p.lat, p.lon)))
+            val along = d * Math.cos(rel)
+            val lateral = d * Math.sin(rel) // positive = right
+            if (along < -3 || along > ahead || abs(lateral) > maxSide) return
+            val side = when { abs(lateral) < 4 -> "here"; lateral > 0 -> "on your right"; else -> "on your left" }
             candidates.add(Triple(p, d, side))
         }
-        store.nearest(f.lat, f.lon).asSequence().takeWhile { it.distance <= maxD }.forEach {
+        store.nearest(f.lat, f.lon).asSequence().takeWhile { it.distance <= maxSide + ahead }.forEach {
             consider(PlaceCandidate(it.loc.name, it.loc.lat, it.loc.lon, it.loc.categoryId, it.loc.source == SavedLocation.SOURCE_MANUAL))
         }
         googlePlaces.forEach { consider(it) }
         val pick = candidates.minWithOrNull(compareBy({ priority(it.first) }, { it.second })) ?: return false
-        val (p, d, side) = pick
+        val (p, _, side) = pick
         // Places at the same spot (shops in one building) are said together, so nothing is lost and it stays short.
         val together = candidates.filter { Geo.distance(it.first.lat, it.first.lon, p.lat, p.lon) <= 8 }
         val names = (listOf(p.name) + together.map { it.first.name }).distinctBy { it.lowercase() }.take(4)
         val more = together.map { it.first.name.lowercase() }.distinct().size + 1 - names.size
         val joined = (if (names.size == 1) names[0] else names.dropLast(1).joinToString(", ") + " and " + names.last()) +
             if (more > 0) ", and $more more" else ""
-        val text = "$joined, $side, ${Phrases.distance(d)}."
+        val text = "$joined, $side."
         if (say(text)) {
             spokenPlaces[p.key] = now
             together.forEach { spokenPlaces[it.first.key] = now }

@@ -16,6 +16,8 @@ import mv.haluvi.navigation.nav.NavKind
 object Selection {
     var placeTo: SavedLocation? = null
     var islandTo: Island? = null
+    /** Shown at the top of the trip screen after a trip: "Arrived at Canopus, on your right." */
+    var message = ""
 }
 
 /** When set, the next place chosen in Search, What's around me or My places goes here (route stops). */
@@ -54,6 +56,7 @@ class PlacesScreen : Screen() {
         val s = g.settings
         val (scroll, ui) = UiBuilder.scrolling(host)
         titleView = ui.title("Places")
+        tripEndInfo(host, ui, island = false)
         addPermissionWarning(host, ui)
         val active = g.nav.target?.takeIf { it.kind == NavKind.PLACE }
         if (active != null) ui.button("Going to ${active.name}. Open", color = UiColors.BUTTON_ON) { host.showNavigation() }
@@ -86,7 +89,7 @@ class PlacesScreen : Screen() {
             when {
                 !host.hasLocationPermission() -> host.requestPermissionsIfNeeded()
                 dest == null -> { host.speak("Please choose where to go."); toButton?.performClick() }
-                else -> { g.nav.start(Destination.of(dest)); host.showNavigation() }
+                else -> { Selection.message = ""; g.nav.start(Destination.of(dest)); host.showNavigation() }
             }
         }
         ui.button("Route steps: hear the whole route first") {
@@ -139,6 +142,7 @@ class IslandsScreen : Screen() {
         val s = g.settings
         val (scroll, ui) = UiBuilder.scrolling(host)
         titleView = ui.title("Islands")
+        tripEndInfo(host, ui, island = true)
         addPermissionWarning(host, ui)
         val active = g.nav.target?.takeIf { it.kind == NavKind.ISLAND }
         if (active != null) ui.button("Going to ${active.name}. Open", color = UiColors.BUTTON_ON) { host.showNavigation() }
@@ -164,7 +168,7 @@ class IslandsScreen : Screen() {
             when {
                 !host.hasLocationPermission() -> host.requestPermissionsIfNeeded()
                 dest == null -> host.speak("Please choose the destination island.")
-                else -> { g.nav.start(Destination.of(dest)); host.showNavigation() }
+                else -> { Selection.message = ""; g.nav.start(Destination.of(dest)); host.showNavigation() }
             }
         }
         islandAlertsToggle(this, ui)
@@ -241,5 +245,37 @@ class IslandOutlinesScreen : Screen() {
             if (host.currentScreen() === this@IslandOutlinesScreen) rebuild()
         }
         rebuild()
+    }
+}
+
+
+/** After a trip: what happened ("Arrived at Canopus, on your right."), and Go back to start. */
+fun tripEndInfo(host: MainActivity, ui: UiBuilder, island: Boolean) {
+    if (Selection.message.isBlank()) return
+    val nav = AppGraph.nav
+    ui.info(Selection.message)
+    val start = nav.lastStart ?: return
+    ui.button("Go back to start") {
+        if (!host.hasLocationPermission()) { host.requestPermissionsIfNeeded(); return@button }
+        val back = if (island) AppGraph.islands.nearest(start.lat, start.lon)?.island?.let { mv.haluvi.navigation.nav.Destination.of(it) }
+            else mv.haluvi.navigation.nav.Destination("your starting point", start.lat, start.lon, mv.haluvi.navigation.nav.NavKind.PLACE)
+        if (back != null) { Selection.message = ""; nav.start(back); host.showNavigation() }
+    }
+}
+
+/** After Stop or arrival: back to the Places (or Islands) screen with the same destination; Back goes Home. */
+fun openTripAfterNavigation(host: MainActivity) {
+    val g = AppGraph
+    val t = g.nav.lastTarget ?: run { host.showHome(); return }
+    Selection.message = g.nav.lastArrivalText.ifBlank { "Navigation stopped." }
+    if (t.kind == mv.haluvi.navigation.nav.NavKind.ISLAND) {
+        val isl = g.islands.byKey(t.islandKey) ?: g.shapes.extras.firstOrNull { it.key == t.islandKey }
+        if (isl != null) Selection.islandTo = isl
+        host.showTrip { IslandsScreen() }
+    } else {
+        Selection.placeTo = t.placeId?.let { g.store.byId(it) } ?: Selection.placeTo?.takeIf { it.name == t.name }
+            ?: SavedLocation(SavedLocation.newId(), t.name, t.lat, t.lon, 0.0)
+        g.settings.placeFromId = ""
+        host.showTrip { PlacesScreen() }
     }
 }

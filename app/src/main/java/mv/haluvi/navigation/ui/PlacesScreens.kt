@@ -151,6 +151,20 @@ class PlaceScreen(private val id: String) : Screen() {
         val buses = g.busRoutes.near(loc.lat, loc.lon, 500.0, 2500.0)
         if (buses.isNotEmpty()) ui.button("Which bus or ferry goes here? ${buses.size} routes") { host.show { BusesToPlaceScreen(loc.name, loc.lat, loc.lon) } }
         ui.button("Edit") { host.show { EditPlaceScreen(id) } }
+        ui.button("Correct the side") {
+            fun fix(side: String) {
+                val f = g.location.freshFix(15_000)
+                if (f == null || f.accuracy > 30) { host.speak("GPS is not accurate enough. Stand on the road in front of the place and try again."); return }
+                placeAtSide(loc, f, side); g.store.update(loc)
+                host.speak(if (side == "here") "Saved. ${loc.name} is here." else "Saved. Next time: ${loc.name} on your $side."); host.back()
+            }
+            host.show { ChoiceScreen("Where is ${loc.name}?",
+                "Stand on the road in front of it, facing the way you walk past it. This is used on every future trip.", listOf(
+                    "On my left" to { fix("left") },
+                    "On my right" to { fix("right") },
+                    "Here, in front of me" to { fix("here") }
+                )) }
+        }
         ui.button("Move to another island") {
             fun move(isl: Island) { mv.haluvi.navigation.nav.JoinedIslands.moveTo(loc, isl); host.speak("${loc.name} is now on ${isl.name}."); host.backTo(this@PlaceScreen) }
             val cur = g.islands.byKey(loc.islandKey)

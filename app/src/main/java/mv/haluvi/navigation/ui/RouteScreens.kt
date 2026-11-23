@@ -239,6 +239,11 @@ class RouteTripScreen : Screen() {
         val trip = AppGraph.routeTrip
         val opts = ArrayList<Pair<String, () -> Unit>>()
         opts.add("Where am I" to { whereAmI(host) })
+        val s = AppGraph.settings
+        opts.add("Background: ${if (s.backgroundFeedback) "On" else "Off"}. Switch" to {
+            s.backgroundFeedback = !s.backgroundFeedback
+            host.say(if (s.backgroundFeedback) "Background on" else "Background off"); host.back()
+        })
         opts.add("Last announcement" to { host.speak(trip.lastMessage.ifBlank { "Nothing yet." }) })
         val bus = trip.busRouteId?.let { AppGraph.busRoutes.byId(it) }
         if (bus != null && !bus.isFerry) {
