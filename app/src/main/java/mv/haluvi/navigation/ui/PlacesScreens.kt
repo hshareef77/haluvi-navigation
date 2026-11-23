@@ -80,8 +80,13 @@ fun importBackup(host: MainActivity) {
  * yourself, road names, recorded roads, routes, borders, areas and island changes. Google places are left out,
  * because Google's terms do not allow sharing them.
  */
-fun exportBackup(host: MainActivity, share: List<Island>? = null, label: String = "") {
-    val fileName = if (share == null) "haluvi-backup.json" else "haluvi-map-" + label.lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-') + ".json"
+fun exportBackup(host: MainActivity, share: List<Island>? = null, label: String = "", full: Boolean = share == null) {
+    val slug = label.lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-')
+    val fileName = when {
+        share == null -> "haluvi-backup.json"
+        full -> "haluvi-backup-$slug.json"
+        else -> "haluvi-map-$slug.json"
+    }
     host.createFile(fileName, "application/json") { uri ->
         if (uri == null) return@createFile
         host.scope.launch {
@@ -89,16 +94,20 @@ fun exportBackup(host: MainActivity, share: List<Island>? = null, label: String 
                 runCatching {
                     val g = AppGraph
                     val allIslands = g.islands.allIslands + g.shapes.extras
-                    val keys = (share ?: allIslands).map { it.key }.toSet()
+                    // Joined islands share one outline and one road map: include all of them.
+                    val chosen = (share ?: allIslands).map { it.key }.toMutableSet()
+                    if (share != null) for (k in chosen.toList()) g.shapes.ringId(k)?.let { rid -> allIslands.filter { g.shapes.ringId(it.key) == rid }.forEach { chosen.add(it.key) } }
+                    val keys: Set<String> = chosen
                     val root = if (share == null) org.json.JSONObject(g.store.exportJson()) else {
                         val arr = org.json.JSONArray()
-                        g.store.items.filter { it.islandKey in keys && it.source != SavedLocation.SOURCE_GOOGLE && it.source != SavedLocation.SOURCE_RTL }.forEach { arr.put(it.toJson()) }
+                        // A backup of chosen islands for yourself keeps everything (Google places too); a map to share leaves Google out.
+                        g.store.items.filter { it.islandKey in keys && (full || (it.source != SavedLocation.SOURCE_GOOGLE && it.source != SavedLocation.SOURCE_RTL)) }.forEach { arr.put(it.toJson()) }
                         val names = org.json.JSONArray()
                         val all = g.store.roadNames.exportJson()
                         for (i in 0 until all.length()) { val o = all.getJSONObject(i); if (o.optString("island") in keys) names.put(o) }
                         org.json.JSONObject().put("app", "Haluvi Navigation").put("version", 2).put("locations", arr).put("roadNames", names)
                     }
-                    root.put("kind", if (share == null) "full" else "share")
+                    root.put("kind", if (full) "full" else "share")
                     // Downloaded (OpenStreetMap) roads per island.
                     val roads = org.json.JSONObject()
                     var roadIslands = 0
@@ -114,8 +123,9 @@ fun exportBackup(host: MainActivity, share: List<Island>? = null, label: String 
                 }
             }
             result.onSuccess { (places, roadIslands) ->
-                host.speak((if (share == null) "Full backup saved: " else "Map to share saved: ") + "$places places, roads of $roadIslands islands, road names, routes, borders, areas and island changes." +
-                    if (share != null) " Google places are not included." else "")
+                host.speak((if (full) "Backup saved" + (if (share != null) " for $label" else "") + ": " else "Map to share saved: ") +
+                    "$places places, roads of $roadIslands islands, road names, routes, borders, areas and island changes." +
+                    if (full) " Google places are included: keep this file for yourself." else " Google places are not included.")
             }.onFailure { host.speak("Export failed.") }
         }
     }

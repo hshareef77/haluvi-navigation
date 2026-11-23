@@ -42,7 +42,17 @@ class ManageScreen : Screen() {
         ui.button("All places: find, edit, delete") { host.show { ChoosePlaceScreen("All places") } }
         ui.button("My roads: ${g.store.roadNames.all().size}") { host.show { MyRoadsScreen() } }
         ui.heading("Backup and sharing")
-        ui.button("Full backup, for my own phone") { exportBackup(host) }
+        ui.button("Full backup, for myself: everything, Google places too") {
+            val choose: (List<Island>, String) -> Unit = { list, label -> host.backTo(this@ManageScreen); exportBackup(host, list, label, full = true) }
+            host.show { ChoiceScreen("Full backup", "Everything you have: your own places, Google places, OpenStreetMap places, roads, road names, routes and island changes. For yourself only: Google does not allow sharing its places with others.", listOfNotNull(
+                mv.haluvi.navigation.nav.OfflineMaps.myIsland()?.let { mine -> "My island: ${mine.name}" to { choose(listOf(mine), mine.name) } },
+                "Choose island" to { host.show { AtollPickerScreen { isl -> choose(listOf(isl), isl.name) } } },
+                "Choose atoll" to { host.show { ChoiceScreen("Choose atoll", null, g.islands.atolls.map { a ->
+                    atollLabel(a) to { choose(a.islands + mv.haluvi.navigation.nav.OfflineMaps.extrasOf(a), a.fullName) }
+                }) } },
+                "Whole Maldives" to { host.backTo(this@ManageScreen); exportBackup(host) }
+            )) }
+        }
         ui.button("Map to share with others") {
             val choose: (List<Island>, String) -> Unit = { list, label -> host.backTo(this@ManageScreen); exportBackup(host, list, label) }
             host.show { ChoiceScreen("Map to share", "Google places are not included: Google does not allow sharing them. Each person can get their own with their own key.", listOfNotNull(
