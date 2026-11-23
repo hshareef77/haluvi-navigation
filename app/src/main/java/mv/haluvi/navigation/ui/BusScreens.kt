@@ -80,25 +80,55 @@ fun startBusRide(host: MainActivity, r: BusRoute, on: Int, off: Int) {
     host.show { RouteTripScreen() }
 }
 
-/** Where do you get on, then where do you get off. [off] is already chosen when coming from a place. */
-fun rideBus(host: MainActivity, r: BusRoute, off: Int? = null) {
-    val f = AppGraph.location.fix
-    val last = (off ?: r.stops.size) - 1
-    if (last < 0) { host.speak("No stops before your stop on this route."); return }
-    val nearest = f?.let { fx -> (0..last).minByOrNull { Geo.distance(fx.lat, fx.lon, r.stops[it].lat, r.stops[it].lon) } }
-    fun chooseOff(on: Int) {
-        if (off != null) { startBusRide(host, r, on, off); return }
-        host.show {
-            ChoiceScreen("Where do you get off?", "Getting on at ${stopName(r, r.stops[on])}.", (on + 1 until r.stops.size).map { i ->
-                "${stopLabel(r, i, r.stops[i])}, ${i - on} stops" to { startBusRide(host, r, on, i) }
-            })
-        }
-    }
+/** Lets you choose where you get on yourself (the app's choice can be changed). */
+fun chooseGetOn(host: MainActivity, r: BusRoute, off: Int) {
     fun timesOf(i: Int) = nextTimes(r.stops[i]).takeIf { it.isNotBlank() }?.let { ", $it" } ?: ""
-    val choices = ArrayList<Pair<String, () -> Unit>>()
-    nearest?.let { n -> choices.add("Nearest stop: ${stopName(r, r.stops[n])}${distText(r.stops[n].lat, r.stops[n].lon)}${timesOf(n)}" to { chooseOff(n) }) }
-    (0..last).forEach { i -> choices.add(stopLabel(r, i, r.stops[i]) + distText(r.stops[i].lat, r.stops[i].lon) + timesOf(i) to { chooseOff(i) }) }
-    host.show { ChoiceScreen("Where do you get on?", "${routeTitle(r)}." + (off?.let { " Your stop: ${stopName(r, r.stops[it])}." } ?: ""), choices) }
+    host.show { ChoiceScreen("Where do you get on?", "${routeTitle(r)}. Your stop: ${stopName(r, r.stops[off])}.",
+        (0 until off).map { i -> stopLabel(r, i, r.stops[i]) + distText(r.stops[i].lat, r.stops[i].lon) + timesOf(i) to { startBusRide(host, r, i, off) } }) }
+}
+
+/**
+ * The app chooses where you get on: you only choose where you get off ([off] is already known when coming from a
+ * place). Getting on: the nearest stop to you before your stop; when two are close (a stop and the one across the
+ * road), the one nearer your stop in the route's order. Already riding: the next stop ahead.
+ */
+fun rideBus(host: MainActivity, r: BusRoute, off: Int? = null) {
+    if (off == null) {
+        if (r.stops.size < 2) { host.speak("This route has too few stops."); return }
+        host.show { ChoiceScreen("Where do you get off?", routeTitle(r) + ".", (1 until r.stops.size).map { i ->
+            stopLabel(r, i, r.stops[i]) + distText(r.stops[i].lat, r.stops[i].lon) to { host.back(); rideBus(host, r, i) }
+        }) }
+        return
+    }
+    if (off < 1) { host.speak("No stops before your stop on this route."); return }
+    val f = AppGraph.location.freshFix(20_000)
+    if (f == null) { host.speak("Waiting for GPS. Choose where you get on."); chooseGetOn(host, r, off); return }
+    val boat = r.isBoat
+    // Already on the bus or boat: the ride starts with the next stop ahead (worked out while riding).
+    if ((f.speedMps ?: 0.0) >= (if (boat) 3.0 else 4.0)) {
+        startBusRide(host, r, 0, off)
+        return
+    }
+    val d = (0 until off).map { Geo.distance(f.lat, f.lon, r.stops[it].lat, r.stops[it].lon) }
+    val nearest = d.minOrNull() ?: return
+    // Close stops (for example both sides of the road): the one later in the route, nearer your stop.
+    val on = (0 until off).filter { d[it] <= nearest + (if (boat) 300.0 else 40.0) }.maxOrNull() ?: d.indexOf(nearest)
+    val s = r.stops[on]
+    val stops = off - on
+    val times = nextTimes(s).takeIf { it.isNotBlank() }?.let { " Next ${if (boat) "boat" else "bus"} ${it.removePrefix("next ")}." } ?: ""
+    val line = "Get on at ${stopName(r, s)}${distText(s.lat, s.lon)}.$times Your stop ${stopName(r, r.stops[off])} is " +
+        (if (stops == 1) "the next stop." else "$stops stops later.")
+    val close = d[on] <= (if (boat) 1500.0 else 60.0)
+    if (close) {
+        startBusRide(host, r, on, off)
+        AppGraph.speaker.speak(line, flush = false)
+        return
+    }
+    host.show { ChoiceScreen(line, "The stop is ${Phrases.distance(d[on])} away.", listOf(
+        "Walk to the stop first" to { goToBusStop(host, r, s) },
+        "Ride now from ${stopName(r, s)}" to { startBusRide(host, r, on, off) },
+        "Change where I get on" to { chooseGetOn(host, r, off) }
+    )) }
 }
 
 /** "Greater Malé", "Kulhudhuffushi", "Addu City" for RTL area names. */
@@ -299,7 +329,7 @@ class BusesToPlaceScreen(private val name: String, private val lat: Double, priv
                     ChoiceScreen(routeTitle(r), null, listOf(
                         "Ride now, from ${stopName(r, r.stops[o.on])}" to { startBusRide(host, r, o.on, o.off) },
                         "First walk to ${stopName(r, r.stops[o.on])}" to { goToBusStop(host, r, r.stops[o.on]) },
-                        "Choose another stop to get on" to { rideBus(host, r, o.off) },
+                        "Choose another stop to get on" to { chooseGetOn(host, r, o.off) },
                         "Route details" to { host.show { BusRouteScreen(r.id) } }
                     ))
                 } else rideBus(host, r, o.off)
