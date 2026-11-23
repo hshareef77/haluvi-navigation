@@ -286,7 +286,8 @@ fun tripEndInfo(host: MainActivity, ui: UiBuilder, island: Boolean) {
 fun openTripAfterNavigation(host: MainActivity) {
     val g = AppGraph
     val t = g.nav.lastTarget ?: run { host.showHome(); return }
-    Selection.message = g.nav.lastArrivalText.ifBlank { "Navigation stopped." }
+    // The normal trip screen, without an extra message or "Go back to start" (arrival is already spoken).
+    Selection.message = ""
     // Back at the start: To shows your real destination again, never "your starting point".
     if (Selection.goingBack) {
         Selection.goingBack = false
