@@ -18,6 +18,12 @@ object Selection {
     var islandTo: Island? = null
     /** Shown at the top of the trip screen after a trip: "Arrived at Canopus, on your right." */
     var message = ""
+    /** While going back to the start: the real destinations to show again afterwards (not "your starting point"). */
+    var backFromPlace: SavedLocation? = null
+    var backFromIsland: Island? = null
+    var goingBack = false
+    /** On the trip screen right after coming back to the start: no second "Go back to start". */
+    var hideGoBack = false
 }
 
 /** When set, the next place chosen in Search, What's around me or My places goes here (route stops). */
@@ -37,7 +43,7 @@ fun goToPlace(host: MainActivity, loc: SavedLocation) {
 /** Places: walking or driving in a city or on an island. From, To, Travel, Start. */
 class PlacesScreen : Screen() {
     /** The "Arrived at …" line and Go back to start are shown once; leaving this screen clears them. */
-    override fun onDispose() { Selection.message = "" }
+    override fun onDispose() { Selection.message = ""; Selection.hideGoBack = false }
 
     private var fromButton: android.widget.Button? = null
     private var toButton: android.widget.Button? = null
@@ -92,7 +98,7 @@ class PlacesScreen : Screen() {
             when {
                 !host.hasLocationPermission() -> host.requestPermissionsIfNeeded()
                 dest == null -> { host.speak("Please choose where to go."); toButton?.performClick() }
-                else -> { Selection.message = ""; g.nav.start(Destination.of(dest)); host.showNavigation() }
+                else -> { Selection.message = ""; Selection.goingBack = false; g.nav.start(Destination.of(dest)); host.showNavigation() }
             }
         }
         ui.button("Route steps: hear the whole route first") {
@@ -122,7 +128,7 @@ class PlacesScreen : Screen() {
 /** Islands: sea or air travel between islands. From, To, Travel, Start. */
 class IslandsScreen : Screen() {
     /** The "Arrived at …" line and Go back to start are shown once; leaving this screen clears them. */
-    override fun onDispose() { Selection.message = "" }
+    override fun onDispose() { Selection.message = ""; Selection.hideGoBack = false }
 
     private var fromButton: android.widget.Button? = null
     private var toButton: android.widget.Button? = null
@@ -174,7 +180,7 @@ class IslandsScreen : Screen() {
             when {
                 !host.hasLocationPermission() -> host.requestPermissionsIfNeeded()
                 dest == null -> host.speak("Please choose the destination island.")
-                else -> { Selection.message = ""; g.nav.start(Destination.of(dest)); host.showNavigation() }
+                else -> { Selection.message = ""; Selection.goingBack = false; g.nav.start(Destination.of(dest)); host.showNavigation() }
             }
         }
         islandAlertsToggle(this, ui)
@@ -261,11 +267,18 @@ fun tripEndInfo(host: MainActivity, ui: UiBuilder, island: Boolean) {
     val nav = AppGraph.nav
     ui.info(Selection.message)
     val start = nav.lastStart ?: return
+    // Already back at the start after "Go back to start": no second Go back.
+    if (Selection.hideGoBack) return
     ui.button("Go back to start") {
         if (!host.hasLocationPermission()) { host.requestPermissionsIfNeeded(); return@button }
         val back = if (island) AppGraph.islands.nearest(start.lat, start.lon)?.island?.let { mv.haluvi.navigation.nav.Destination.of(it) }
             else mv.haluvi.navigation.nav.Destination("your starting point", start.lat, start.lon, mv.haluvi.navigation.nav.NavKind.PLACE)
-        if (back != null) { Selection.message = ""; nav.start(back); host.showNavigation() }
+        if (back != null) {
+            Selection.message = ""
+            Selection.backFromPlace = Selection.placeTo; Selection.backFromIsland = Selection.islandTo
+            nav.start(back); host.showNavigation()
+            Selection.goingBack = true
+        }
     }
 }
 
@@ -274,6 +287,17 @@ fun openTripAfterNavigation(host: MainActivity) {
     val g = AppGraph
     val t = g.nav.lastTarget ?: run { host.showHome(); return }
     Selection.message = g.nav.lastArrivalText.ifBlank { "Navigation stopped." }
+    // Back at the start: To shows your real destination again, never "your starting point".
+    if (Selection.goingBack) {
+        Selection.goingBack = false
+        Selection.backFromPlace?.let { Selection.placeTo = it }
+        Selection.backFromIsland?.let { Selection.islandTo = it }
+        Selection.backFromPlace = null; Selection.backFromIsland = null
+        g.settings.placeFromId = ""
+        Selection.hideGoBack = true
+        if (t.kind == mv.haluvi.navigation.nav.NavKind.ISLAND) host.showTrip { IslandsScreen() } else host.showTrip { PlacesScreen() }
+        return
+    }
     if (t.kind == mv.haluvi.navigation.nav.NavKind.ISLAND) {
         val isl = g.islands.byKey(t.islandKey) ?: g.shapes.extras.firstOrNull { it.key == t.islandKey }
         if (isl != null) Selection.islandTo = isl

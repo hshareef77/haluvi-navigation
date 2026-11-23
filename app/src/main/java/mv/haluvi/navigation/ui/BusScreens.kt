@@ -124,6 +124,14 @@ fun rideBus(host: MainActivity, r: BusRoute, off: Int? = null) {
         AppGraph.speaker.speak(line, flush = false)
         return
     }
+    if (d[on] > 5000) {
+        // The route is somewhere else (for example Greater Malé while you are on another island).
+        host.show { ChoiceScreen("This route is far from you", "${routeTitle(r)} is in ${prettyArea(r.area)}. Its nearest stop before yours, ${stopName(r, s)}, is ${Phrases.distance(d[on])} away.", listOf(
+            "Ride from ${stopName(r, s)} when I am there" to { startBusRide(host, r, on, off) },
+            "Change where I get on" to { chooseGetOn(host, r, off) }
+        )) }
+        return
+    }
     host.show { ChoiceScreen(line, "The stop is ${Phrases.distance(d[on])} away.", listOf(
         "Walk to the stop first" to { goToBusStop(host, r, s) },
         "Ride now from ${stopName(r, s)}" to { startBusRide(host, r, on, off) },
