@@ -63,6 +63,10 @@ class MainActivity : Activity() {
         AppGraph.nav.addListener(liveListener)
         AppGraph.explore.addListener(liveListener)
         showHome()
+        // Something still running (Haluvi was closed and opened again): go straight back to it.
+        if (AppGraph.nav.isActive) showNavigation()
+        else if (AppGraph.routeTrip.active) { show { RoutesScreen() }; show { RouteTripScreen() } }
+        else if (AppGraph.explore.active) show { ExploreScreen() }
         if (!AppGraph.settings.guideDone) show { GuideScreen() } else {
             requestPermissionsIfNeeded()
             installBuiltinMapsIfNew()
@@ -75,6 +79,7 @@ class MainActivity : Activity() {
     override fun onStart() {
         super.onStart()
         leavingForExternal = false
+        AppGraph.leftApp = false
         visible = true
         AppGraph.uiVisible = true
         AppGraph.location.setInterval(1000L)
@@ -87,35 +92,13 @@ class MainActivity : Activity() {
     /** True while a file picker, share sheet or system settings page of ours is open (leaving for it is not leaving the app). */
     var leavingForExternal = false
 
-    /** Leaving the app (not locking the phone) stops everything that runs, unless "Keep running when I leave the app" is on. */
-    private fun stopRunningWhenLeft() {
-        val g = AppGraph
-        if (g.settings.keepRunningInBackground || leavingForExternal || isChangingConfigurations) return
-        val pm = getSystemService(POWER_SERVICE) as android.os.PowerManager
-        if (!pm.isInteractive) return // screen locked with Haluvi open: keep guiding by voice
-        var any = false
-        if (g.nav.isActive) { g.nav.stop(); any = true }
-        if (g.explore.active) { g.explore.toggle(); any = true }
-        if (g.routeTrip.active) { g.routeTrip.stop(silent = true); any = true }
-        if (g.routeRecorder.active) {
-            val bus = g.routeRecorder.busMode
-            val r = g.routeRecorder.finish()
-            if (r != null && r.stops.size >= 2) {
-                if (bus) g.busRoutes.add(mv.haluvi.navigation.data.BusRoute(mv.haluvi.navigation.data.BusRoute.newId(), "", r.name, r.stops.first().name,
-                    r.stops.last().name, "", r.stops.map { mv.haluvi.navigation.data.BusStop(it.name, it.lat, it.lon) }.toMutableList()))
-                else g.routes.add(r)
-            }
-            any = true
-        }
-        if (mv.haluvi.navigation.nav.RoadRecorder.active) { mv.haluvi.navigation.nav.RoadRecorder.cancel(); any = true }
-        if (any) {
-            g.speaker.speak("Haluvi stopped, because you left the app.")
-            mv.haluvi.navigation.nav.NavigationService.updateOrStop(this)
-        }
-    }
-
     override fun onStop() {
-        stopRunningWhenLeft()
+        // Leaving the app does not stop anything; while you use another app Haluvi is quiet (unless allowed).
+        // Locking the phone with Haluvi open is not leaving: voice guidance continues.
+        if (!leavingForExternal && !isChangingConfigurations) {
+            val pm = getSystemService(POWER_SERVICE) as android.os.PowerManager
+            if (pm.isInteractive) AppGraph.leftApp = true
+        }
         visible = false
         AppGraph.uiVisible = false
         // Never leave the direction vibration running when Haluvi is not on screen.

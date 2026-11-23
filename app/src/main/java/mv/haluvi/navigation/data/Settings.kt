@@ -45,8 +45,8 @@ class Settings(context: Context) {
     /** Routes: "Your stop is coming" this many metres before a place stop. */
     var routeWarnMeters by int("routeWarnMeters", 200)
     /** Routes screen: "bus", "ferry" or "mine", and the filter of each type. */
-    /** Navigation, Explore and rides keep running when you leave the app (off: leaving the app stops them). */
-    var keepRunningInBackground by bool("keepRunningInBackground", false)
+    /** Voice and vibration while you use another app (navigation keeps running quietly when off). */
+    var backgroundFeedback by bool("backgroundFeedback", false)
     var routeType by string("routeType", "bus")
     var routeFilterBus by string("routeFilterBus", "all")
     var routeFilterFerry by string("routeFilterFerry", "all")

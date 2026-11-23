@@ -209,8 +209,12 @@ class NavigationEngine(
         tick()
     }
 
+    /** The last destination (stopped or arrived), for "Start again". */
+    var lastTarget: Destination? = null; private set
+
     fun stop(silent: Boolean = false) {
         if (!isActive) return
+        lastTarget = target
         clearActiveState()
         if (!silent) speaker.speak("Navigation stopped.")
         NavigationService.updateOrStop(context)
@@ -516,7 +520,7 @@ class NavigationEngine(
         }
         clearActiveState()
         lastArrivalText = text
-        lastArrived = t
+        lastArrived = t; lastTarget = t
         speaker.speak(text)
         mv.haluvi.navigation.feedback.TripAlerts.alert(context, text)
         haptics.arrival()

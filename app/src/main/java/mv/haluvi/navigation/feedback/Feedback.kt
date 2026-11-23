@@ -68,8 +68,10 @@ class Speaker(context: Context, private val settings: Settings) {
      * Speaks [text]. [flush] interrupts what is being said. Identical text within 1.5 s is dropped so
      * that fast repeated events do not stutter.
      */
-    fun speak(text: String, flush: Boolean = true, force: Boolean = false) {
+    fun speak(text: String, flush: Boolean = true, force: Boolean = false, background: Boolean = false) {
         if (!settings.voiceOn && !force) return
+        // Quiet while you use another app, unless allowed in Settings ([background]: an alert you turned on for that).
+        if (!force && !background && !mv.haluvi.navigation.AppGraph.feedbackAllowed) return
         val t = text.trim()
         if (t.isEmpty()) return
         val now = SystemClock.elapsedRealtime()
@@ -134,6 +136,7 @@ class Haptics(context: Context, private val settings: Settings) {
 
     fun playPattern(name: String) {
         if (!settings.vibrationOn || !hasVibrator) return
+        if (!mv.haluvi.navigation.AppGraph.feedbackAllowed) return
         focusRunning = false
         val p = VibrationPatterns.patterns[name] ?: VibrationPatterns.patterns["Double pulse"]!!
         @Suppress("DEPRECATION")
@@ -154,6 +157,7 @@ class Haptics(context: Context, private val settings: Settings) {
 
     fun tick() {
         if (!settings.vibrationOn || !hasVibrator) return
+        if (!mv.haluvi.navigation.AppGraph.feedbackAllowed) return
         @Suppress("DEPRECATION")
         runCatching { vibrator?.vibrate(VibrationEffect.createOneShot(60, 200), attrs) }
     }

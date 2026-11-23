@@ -44,6 +44,13 @@ object AppGraph {
 
     /** True while the app's screen is visible (notifications are then not needed). */
     @Volatile var uiVisible = false
+    /**
+     * You left Haluvi for another app or the home screen (not just locked the phone with Haluvi open).
+     * Then voice and vibration are quiet, unless "Voice and vibration in the background" is on.
+     */
+    @Volatile var leftApp = false
+    /** True when Haluvi may speak or vibrate now (on screen, phone locked with Haluvi open, or allowed in the background). */
+    val feedbackAllowed: Boolean get() = uiVisible || !leftApp || (::settings.isInitialized && settings.backgroundFeedback)
 
     lateinit var appContext: android.content.Context; private set
 

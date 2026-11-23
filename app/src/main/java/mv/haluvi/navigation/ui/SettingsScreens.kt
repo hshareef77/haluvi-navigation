@@ -105,9 +105,9 @@ class NavigationSettingsScreen : Screen() {
         }
         toggle(ui, "Miles too", { s.milesToo }) { s.milesToo = it }
 
-        ui.heading("When I leave the app")
-        toggle(ui, "Keep running when I leave the app", { s.keepRunningInBackground }) { s.keepRunningInBackground = it }
-        ui.info("Off: leaving or closing Haluvi stops navigation, Explore and rides. Locking the phone with Haluvi open keeps guiding by voice. Direction vibration works only while Haluvi is on screen.")
+        ui.heading("When I use another app")
+        toggle(ui, "Voice and vibration in the background", { s.backgroundFeedback }) { s.backgroundFeedback = it }
+        ui.info("Navigation, Explore and rides keep running when you leave Haluvi; open Haluvi to continue. Off: they are quiet while you use another app. Locking the phone with Haluvi open keeps guiding by voice. Swiping Haluvi away from recent apps stops everything. Direction vibration works only while Haluvi is on screen.")
 
         ui.heading("Islands and alerts")
         toggle(ui, "Island stop announcements", { s.islandStopAnnouncementsOn }) { s.islandStopAnnouncementsOn = it }

@@ -143,12 +143,11 @@ class NavigationService : Service() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        // Swiped away from recent apps (or "Clear all"): no vibration any more. Everything stops unless
-        // "Keep running when I leave the app" is on; then voice guidance continues with the notification.
+        // Swiped away from recent apps (or "Clear all"): everything stops, so there is always a way to close Haluvi.
         val g = AppGraph
         g.nav.stopPointing()
         g.haptics.stopAll()
-        if (!g.settings.keepRunningInBackground) {
+        run {
             runCatching {
                 if (g.nav.isActive) g.nav.stop()
                 if (g.explore.active) g.explore.toggle()

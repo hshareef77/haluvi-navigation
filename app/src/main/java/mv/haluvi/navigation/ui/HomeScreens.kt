@@ -102,6 +102,13 @@ class NavigationScreen : Screen() {
             val (scroll, ui) = UiBuilder.scrolling(host)
             titleView = ui.title(nav.lastArrivalText.ifBlank { "Navigation stopped" })
             next = null; progress = null
+            // One press to go to the same place again.
+            nav.lastTarget?.let { lt ->
+                ui.button("Start again: ${lt.name}", color = UiColors.BUTTON_ON) {
+                    if (!host.hasLocationPermission()) { host.requestPermissionsIfNeeded(); return@button }
+                    nav.start(lt); rebuild()
+                }
+            }
             val last = nav.lastArrived
             if (last != null && last.kind == mv.haluvi.navigation.nav.NavKind.PLACE &&
                 (last.placeId == null || g.store.byId(last.placeId) == null) && g.store.findDuplicate(last.name, last.lat, last.lon) == null) {
@@ -147,34 +154,29 @@ class NavigationScreen : Screen() {
             androidx.core.view.ViewCompat.replaceAccessibilityAction(c, androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_CLICK, "hear again", null)
         }
         progress = ui.info(progressText())
-        if (isIsland) ui.button("Islands on the way") {
-            val f = g.location.fix
-            if (f == null) { host.speak("Waiting for GPS."); return@button }
-            val list = islandsOnTheWay(f.lat, f.lon, t.islandKey, t.lat, t.lon)
-            host.show { TextScreen("Islands on the way to ${t.name}",
-                if (list.isEmpty()) listOf("No other islands near the way.")
-                else list.mapIndexed { i, isl -> "${i + 1}. ${isl.spokenName}, ${Phrases.distance(Geo.distance(f.lat, f.lon, isl.lat, isl.lon))}" }) }
-        } else ui.button("Route steps") {
-            val loc = t.placeId?.let { g.store.byId(it) }
-                ?: mv.haluvi.navigation.data.SavedLocation(mv.haluvi.navigation.data.SavedLocation.newId(), t.name, t.lat, t.lon, 0.0)
-            host.show { RouteStepsScreen(loc, null, null, forNavigation = true) }
+        fun routeSteps() {
+            if (isIsland) {
+                val f = g.location.fix
+                if (f == null) { host.speak("Waiting for GPS."); return }
+                val list = islandsOnTheWay(f.lat, f.lon, t.islandKey, t.lat, t.lon)
+                host.show { TextScreen("Islands on the way to ${t.name}",
+                    if (list.isEmpty()) listOf("No other islands near the way.")
+                    else list.mapIndexed { i, isl -> "${i + 1}. ${isl.spokenName}, ${Phrases.distance(Geo.distance(f.lat, f.lon, isl.lat, isl.lon))}" }) }
+            } else {
+                val loc = t.placeId?.let { g.store.byId(it) }
+                    ?: mv.haluvi.navigation.data.SavedLocation(mv.haluvi.navigation.data.SavedLocation.newId(), t.name, t.lat, t.lon, 0.0)
+                host.show { RouteStepsScreen(loc, null, null, forNavigation = true) }
+            }
         }
+        // One row at the bottom: Route steps (islands: Islands on the way), Where am I, Explore on or off, Stop.
         bar.row(
-            "More" to {
-                val s = g.settings
-                val opts = arrayListOf<Pair<String, () -> Unit>>(
-                    "Where is it?" to { host.speak(nav.whereIsItText()) },
-                    "What's in this direction" to { host.speak(Surroundings.inDirection()) }
-                )
-                if (!isIsland) opts.add("Travel: ${s.travelMode.label}. Switch" to {
-                    s.travelMode = if (s.travelMode == mv.haluvi.navigation.data.TravelMode.WALKING) mv.haluvi.navigation.data.TravelMode.DRIVING
-                        else mv.haluvi.navigation.data.TravelMode.WALKING
-                    nav.refreshRoute(); host.say("Travel: ${s.travelMode.label}"); host.back()
-                })
-                opts.add("Details: speed, GPS, compass, route" to { host.show { DetailsScreen() } })
-                host.show { ChoiceScreen("More", t.name, opts) }
+            (if (isIsland) "Islands on the way" else "Route steps") to { routeSteps() },
+            "Where am I" to { whereAmI(host) },
+            "Explore: ${if (g.explore.active) "On" else "Off"}" to {
+                if (!host.hasLocationPermission()) host.requestPermissionsIfNeeded()
+                else { g.explore.toggle(); host.say(if (g.explore.active) "Explore on" else "Explore off"); rebuild() }
             },
-            "Stop" to { nav.stop(); host.showHome() }
+            "Stop" to { nav.stop(); rebuild() }
         )
         return root
     }

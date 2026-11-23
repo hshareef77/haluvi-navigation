@@ -11,8 +11,8 @@ android {
         applicationId = "mv.haluvi.navigation"
         minSdk = 26
         targetSdk = 35
-        versionCode = 35
-        versionName = "3.17.1"
+        versionCode = 36
+        versionName = "3.18"
     }
 
     val keyStorePath = System.getenv("ANDROID_KEYSTORE_PATH")
