@@ -36,6 +36,9 @@ fun goToPlace(host: MainActivity, loc: SavedLocation) {
 
 /** Places: walking or driving in a city or on an island. From, To, Travel, Start. */
 class PlacesScreen : Screen() {
+    /** The "Arrived at …" line and Go back to start are shown once; leaving this screen clears them. */
+    override fun onDispose() { Selection.message = "" }
+
     private var fromButton: android.widget.Button? = null
     private var toButton: android.widget.Button? = null
     private var tick = 0
@@ -118,6 +121,9 @@ class PlacesScreen : Screen() {
 
 /** Islands: sea or air travel between islands. From, To, Travel, Start. */
 class IslandsScreen : Screen() {
+    /** The "Arrived at …" line and Go back to start are shown once; leaving this screen clears them. */
+    override fun onDispose() { Selection.message = "" }
+
     private var fromButton: android.widget.Button? = null
     private var toButton: android.widget.Button? = null
     private var tick = 0
