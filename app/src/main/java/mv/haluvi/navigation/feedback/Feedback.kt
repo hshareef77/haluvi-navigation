@@ -107,6 +107,8 @@ class Haptics(context: Context, private val settings: Settings) {
     /** Starts the non-stop focus vibration (Lua v32 "shared continuous focus vibration"). */
     fun startFocus() {
         if (!settings.vibrationOn || focusRunning || !hasVibrator) return
+        // Direction vibration only while Haluvi is on screen.
+        if (!mv.haluvi.navigation.AppGraph.uiVisible) return
         focusRunning = true
         val name = settings.focusVibration
         val effect = if (name == VibrationPatterns.CONTINUOUS || VibrationPatterns.patterns[name] == null) {
@@ -120,6 +122,12 @@ class Haptics(context: Context, private val settings: Settings) {
 
     fun stopFocus() {
         if (!focusRunning) return
+        focusRunning = false
+        runCatching { vibrator?.cancel() }
+    }
+
+    /** Cancels any vibration, also one the app may have lost track of (used when Haluvi leaves the screen). */
+    fun stopAll() {
         focusRunning = false
         runCatching { vibrator?.cancel() }
     }

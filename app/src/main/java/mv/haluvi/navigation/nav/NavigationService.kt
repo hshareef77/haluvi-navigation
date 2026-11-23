@@ -143,7 +143,21 @@ class NavigationService : Service() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        // Keep guiding even if the app is swiped away from recents; the notification has a Stop button.
+        // Swiped away from recent apps (or "Clear all"): no vibration any more. Everything stops unless
+        // "Keep running when I leave the app" is on; then voice guidance continues with the notification.
+        val g = AppGraph
+        g.nav.stopPointing()
+        g.haptics.stopAll()
+        if (!g.settings.keepRunningInBackground) {
+            runCatching {
+                if (g.nav.isActive) g.nav.stop()
+                if (g.explore.active) g.explore.toggle()
+                if (g.routeTrip.active) g.routeTrip.stop(silent = true)
+                if (g.routeRecorder.active) g.routeRecorder.finish()
+                if (RoadRecorder.active) RoadRecorder.cancel()
+            }
+            stopSelf()
+        }
         super.onTaskRemoved(rootIntent)
     }
 

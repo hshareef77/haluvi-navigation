@@ -118,6 +118,9 @@ class MainActivity : Activity() {
         stopRunningWhenLeft()
         visible = false
         AppGraph.uiVisible = false
+        // Never leave the direction vibration running when Haluvi is not on screen.
+        AppGraph.nav.stopPointing()
+        AppGraph.haptics.stopAll()
         main.removeCallbacks(second)
         AppGraph.location.release()
         AppGraph.compass.release()
@@ -125,6 +128,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        AppGraph.haptics.stopAll()
         AppGraph.nav.removeListener(liveListener)
         AppGraph.explore.removeListener(liveListener)
         current?.onDispose()

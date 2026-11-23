@@ -820,6 +820,12 @@ class NavigationEngine(
         return Geo.bearing(f.lat, f.lon, t.lat, t.lon)
     }
 
+    /** Haluvi left the screen: the direction vibration stops at once (it is never used in the background). */
+    fun stopPointing() {
+        pointing = false
+        haptics.stopFocus()
+    }
+
     fun notificationText(): String = when {
         target == null -> ""
         instructionText.isNotBlank() -> instructionText
