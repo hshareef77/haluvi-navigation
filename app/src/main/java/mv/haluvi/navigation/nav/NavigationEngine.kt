@@ -104,6 +104,8 @@ class NavigationEngine(
     var stepIndex = 0; private set
     private var routeBusy = false
     private var lastRouteRequestMs = 0L
+    private var gpsWeakSinceMs = 0L
+    private var gpsWeakSaid = false
     /** Changes when you choose a route yourself (Route steps), so an older route request does not replace it. */
     private var routeGen = 0
     private val spokenManeuvers = HashSet<String>()
@@ -260,6 +262,14 @@ class NavigationEngine(
             return
         }
         gpsText = if (f.accuracy > 30) "GPS is weak, about ${Fmt.meters(f.accuracy)} accuracy." else "GPS good, ${Fmt.meters(f.accuracy)} accuracy."
+        // Said once when GPS stays weak for 10 seconds, and once when it is good again.
+        if (f.accuracy > 30) {
+            if (gpsWeakSinceMs == 0L) gpsWeakSinceMs = now
+            if (!gpsWeakSaid && now - gpsWeakSinceMs >= 10_000) { gpsWeakSaid = true; speaker.speak("GPS weak, about ${Fmt.meters(f.accuracy)}.", flush = false) }
+        } else {
+            gpsWeakSinceMs = 0L
+            if (gpsWeakSaid && f.accuracy <= 20) { gpsWeakSaid = false; speaker.speak("GPS good again.", flush = false) }
+        }
 
         val raw = Geo.distance(f.lat, f.lon, t.lat, t.lon)
         val dist = filterDistance(raw)

@@ -56,6 +56,10 @@ class LocationTracker(private val context: Context) {
     @Volatile var fix: Fix? = null
         private set
 
+    /** Recent GPS positions for smoothing while walking (lat, lon, accuracy, time). */
+    private val recentGps = ArrayDeque<DoubleArray>()
+    private var lastGoodGpsMs = 0L
+
     private var motionSpeed: Double? = null
     private var motionBearing: Double? = null
     private var motionMs = 0L
@@ -138,17 +142,23 @@ class LocationTracker(private val context: Context) {
         val acc = if (loc.hasAccuracy() && loc.accuracy > 0) loc.accuracy.toDouble() else 999.0
         val prev = fix
 
+        val isGps = loc.provider == LocationManager.GPS_PROVIDER
+        if (isGps && acc <= 30) lastGoodGpsMs = now
+        // A rough tower position (often hundreds of meters off at sea) is not used while GPS was good in the last 30 s.
+        if (!isGps && acc > 100 && lastGoodGpsMs != 0L && now - lastGoodGpsMs < 30_000) return
+
         if (prev != null) {
             // Never let a coarse network fix replace a fresh, better GPS fix.
-            if (loc.provider != LocationManager.GPS_PROVIDER && prev.provider == LocationManager.GPS_PROVIDER &&
-                prev.ageMs < 8000 && acc > prev.accuracy) return
-            // Reject impossible jumps (more than 70 m/s, allowing for both accuracies).
+            if (!isGps && prev.provider == LocationManager.GPS_PROVIDER && prev.ageMs < 8000 && acc > prev.accuracy) return
+            // Reject impossible jumps: more than 70 m/s on land and sea, 320 m/s when flying.
+            val flying = (loc.hasSpeed() && loc.speed > 40) || (prev.speedMps ?: 0.0) > 40
+            val maxSpeed = if (flying) 320.0 else 70.0
             val dt = ((locElapsed - prev.elapsedMs).coerceAtLeast(1)) / 1000.0
             val d = Geo.distance(prev.lat, prev.lon, loc.latitude, loc.longitude)
-            if (dt < 30 && d > 70 * dt + acc + prev.accuracy && acc > 15) return
+            if (dt < 30 && d > maxSpeed * dt + acc + prev.accuracy && acc > 15) return
         }
 
-        var speed: Double? = if (loc.hasSpeed() && loc.speed >= 0 && loc.speed < 120) loc.speed.toDouble() else null
+        var speed: Double? = if (loc.hasSpeed() && loc.speed >= 0 && loc.speed < 350) loc.speed.toDouble() else null
         var bearing: Double? = if (loc.hasBearing() && (speed ?: 0.0) >= 0.6) loc.bearing.toDouble() else null
 
         // Position-based movement estimate (used when the chip gives no speed or bearing).
@@ -161,7 +171,7 @@ class LocationTracker(private val context: Context) {
                 val d = Geo.distance(last.lat, last.lon, loc.latitude, loc.longitude)
                 if (d > maxOf(acc, last.accuracy) * 0.5 || dt >= 6) {
                     val sp = d / dt
-                    if (sp < 120) {
+                    if (sp < 350) {
                         motionSpeed = if (motionSpeed == null) sp else motionSpeed!! * 0.5 + sp * 0.5
                         if (d >= 3) motionBearing = Geo.bearing(last.lat, last.lon, loc.latitude, loc.longitude)
                         motionMs = now
@@ -176,9 +186,28 @@ class LocationTracker(private val context: Context) {
         var altitude: Double? = null
         var msl = false
         if (Build.VERSION.SDK_INT >= 34 && loc.hasMslAltitude()) { altitude = loc.mslAltitudeMeters; msl = true }
-        else if (loc.hasAltitude()) altitude = loc.altitude
+        else if (loc.hasAltitude()) {
+            altitude = loc.altitude
+            // Older Android gives height above the ellipsoid; around the Maldives sea level lies about 95 m below it.
+            if (loc.latitude in -2.0..8.5 && loc.longitude in 71.5..75.0) { altitude = loc.altitude + 95.0; msl = true }
+        }
 
-        val f = Fix(loc.latitude, loc.longitude, acc, speed, bearing, altitude, msl, loc.provider ?: "", if (locElapsed > 0) locElapsed else now)
+        // Walking: smooth the GPS wobble with the last few positions (more weight to the accurate ones).
+        var lat = loc.latitude; var lon = loc.longitude
+        if (isGps) {
+            recentGps.addLast(doubleArrayOf(lat, lon, acc, now.toDouble()))
+            while (recentGps.size > 4 || (recentGps.isNotEmpty() && now - recentGps.first()[3] > 5000)) recentGps.removeFirst()
+            if ((speed ?: 0.0) < 2.5 && recentGps.size >= 2) {
+                var w = 0.0; var sLat = 0.0; var sLon = 0.0
+                recentGps.forEachIndexed { i, p ->
+                    val wi = (1.0 / (p[2] * p[2]).coerceAtLeast(1.0)) * (1.0 + i) // newer and more accurate count more
+                    w += wi; sLat += p[0] * wi; sLon += p[1] * wi
+                }
+                lat = sLat / w; lon = sLon / w
+            }
+        } else recentGps.clear()
+
+        val f = Fix(lat, lon, acc, speed, bearing, altitude, msl, loc.provider ?: "", if (locElapsed > 0) locElapsed else now)
         fix = f
         listeners.forEach { runCatching { it(f) } }
     }

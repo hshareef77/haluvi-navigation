@@ -101,6 +101,21 @@ object WhereAmI {
             if (islandText != null) parts.add(islandText) else if (islandHit != null) parts.add("${islandHit.island.fullName}.")
             if (parts.isEmpty()) parts.add("Your GPS position is available, but no place name was found.")
         }
+        // On island trips, at sea or flying: speed and altitude too.
+        val v = f.speedMps ?: 0.0
+        val islandTrip = g.nav.target?.kind == NavKind.ISLAND
+        if (islandTrip || v >= 5 || islandText?.startsWith("At sea") == true) {
+            if (v >= 1) parts.add("Speed ${(v * 3.6).toInt()} km/h.")
+            f.altitude?.let { alt ->
+                val a = kotlin.math.round(alt).toInt()
+                parts.add(when {
+                    !f.altitudeIsMsl -> "Altitude about $a meters, from GPS."
+                    a in -15..15 -> "At sea level."
+                    a >= 1000 -> "Altitude about ${(a / 100) * 100} meters above sea level."
+                    else -> "Altitude about $a meters above sea level."
+                })
+            }
+        }
         if (f.accuracy > 40) parts.add("GPS is weak, about ${Fmt.meters(f.accuracy)}.")
         return parts.joinToString(" ")
     }

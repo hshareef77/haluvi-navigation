@@ -76,6 +76,7 @@ object AppGraph {
         routeTrip = mv.haluvi.navigation.nav.RouteTrip(app)
         routeRecorder = mv.haluvi.navigation.nav.RouteRecorder(app)
         location.addListener { f -> mv.haluvi.navigation.nav.RoadDetector.onFix(f) }
+        location.addListener { f -> runCatching { mv.haluvi.navigation.nav.AirMode.onFix(f) } }
         // Joined islands (one outline for two islands): address first, then the learned dividing line.
         shapes.joinedResolver = { group, lat, lon -> mv.haluvi.navigation.nav.JoinedIslands.byLine(group, lat, lon) }
         store.knownIsland = { key -> islands.byKey(key) ?: shapes.extras.firstOrNull { it.key == key } }
