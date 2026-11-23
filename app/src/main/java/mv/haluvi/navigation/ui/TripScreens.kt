@@ -221,6 +221,7 @@ class IslandOutlinesScreen : Screen() {
         val i = android.content.Intent(android.content.Intent.ACTION_SEND).setType("text/plain")
             .putExtra(android.content.Intent.EXTRA_SUBJECT, "Haluvi island outline report")
             .putExtra(android.content.Intent.EXTRA_TEXT, text)
+        host.leavingForExternal = true
         runCatching { host.startActivity(android.content.Intent.createChooser(i, "Share island report")) }
     }
 

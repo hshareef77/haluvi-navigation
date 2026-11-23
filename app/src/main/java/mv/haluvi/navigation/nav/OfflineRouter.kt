@@ -10,6 +10,7 @@ import mv.haluvi.navigation.net.RouteStep
 import java.util.Locale
 import java.util.PriorityQueue
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /**
  * Turn-by-turn routes calculated on the phone from downloaded OpenStreetMap roads (no internet).
@@ -208,8 +209,14 @@ object OfflineRouter {
 
     /** A saved or downloaded place within 25 m of a point, to use as a landmark. */
     private fun landmark(p: LatLon): String? {
-        val hit = AppGraph.store.nearest(p.lat, p.lon).firstOrNull() ?: return null
-        return hit.loc.name.takeIf { hit.distance <= 25 && !it.startsWith("Unnamed") }
+        // Not the island's own name (a place called "Feeali" on Feeali is no landmark).
+        val g = AppGraph
+        fun simple(x: String) = x.lowercase().replace(Regex("[^a-z]"), "")
+        val hit = g.store.nearest(p.lat, p.lon).asSequence().takeWhile { it.distance <= 25 }.firstOrNull { h ->
+            val isl = g.islands.byKey(h.loc.islandKey) ?: g.shapes.extras.firstOrNull { it.key == h.loc.islandKey }
+            !h.loc.name.startsWith("Unnamed") && (isl == null || (simple(h.loc.name) != simple(isl.name) && simple(h.loc.name) != simple(isl.originalName)))
+        } ?: return null
+        return hit.loc.name
     }
 
     private fun buildRoute(g: Graph, roads: List<DownloadedRoad>, path: List<Int>, from: LatLon, to: LatLon,
@@ -224,6 +231,10 @@ object OfflineRouter {
         val turns = ArrayList<Turn>()
         var sideCountLeft = 0; var sideCountRight = 0
         var crossings = 0
+        // Distance from the start to each point, and "keep straight where X turns" notes at points.
+        val cum = DoubleArray(pts.size)
+        for (i in 1 until pts.size) cum[i] = cum[i - 1] + Geo.distance(pts[i - 1].lat, pts[i - 1].lon, pts[i].lat, pts[i].lon)
+        val bendNotes = ArrayList<Pair<Int, String>>()
         for (i in 1 until pts.size - 1) {
             val inB = bearingIn(pts, i); val outB = bearingOut(pts, i)
             val angle = -Geo.headingDifference(inB, outB) // positive = right turn
@@ -232,6 +243,16 @@ object OfflineRouter {
             val node = path[i]
             val others = g.adj[node].filter { it.to != path[i - 1] && it.to != path[i + 1] }
             if (word == null) {
+                // The road we were on turns away here while we keep straight onto another road.
+                val prevRoad = segRoad.getOrNull(i - 1) ?: -1
+                val prevName = roads.getOrNull(prevRoad)?.name.orEmpty()
+                if (prevRoad >= 0 && prevName.isNotBlank() && segRoad.getOrNull(i) != prevRoad &&
+                    roads.getOrNull(segRoad.getOrNull(i) ?: -1)?.name != prevName) {
+                    others.firstOrNull { it.road == prevRoad || roads.getOrNull(it.road)?.name == prevName }?.let { e ->
+                        val rel = -Geo.headingDifference(inB, bearing(pts[i], g.nodes[e.to]))
+                        if (abs(rel) in 30.0..150.0) bendNotes.add(i to "where $prevName turns ${if (rel > 0) "right" else "left"}, keep straight")
+                    }
+                }
                 val ourName = segRoad.getOrNull(i)?.let { roads.getOrNull(it)?.name }.orEmpty()
                 if (others.any { e -> roads.getOrNull(e.road)?.let { it.kind in MAJOR && (it.name.isBlank() || it.name != ourName) } == true &&
                         (roads.getOrNull(segRoad.getOrNull(i) ?: -1)?.kind ?: "") !in MAJOR }) crossings++
@@ -279,7 +300,11 @@ object OfflineRouter {
                 spokenAction = action, maneuver = maneuver, roadName = roadName,
                 distanceMeters = len, durationSeconds = len / speed,
                 start = poly.first(), end = poly.last(), polyline = poly,
-                sideRoads = if (s < turns.size) turns[s].sideRoads else restSide
+                sideRoads = if (s < turns.size) turns[s].sideRoads else restSide,
+                notes = bendNotes.filter { it.first in (a + 1) until b }.map { (at, text) ->
+                    val d = cum[at] - cum[a] + if (s == 0) startSnap else 0.0
+                    "after about ${(d / 5).roundToInt().coerceAtLeast(1) * 5} meters, $text"
+                }
             ))
         }
         // Final step: from the road to the destination itself.
@@ -288,10 +313,21 @@ object OfflineRouter {
             val inB = bearingIn(pts, pts.size - 1)
             val toB = bearing(last, to)
             val rel = -Geo.headingDifference(inB, toB)
-            when { endSnap < 5 -> ""; rel > 20 && rel < 160 -> "right"; rel < -20 && rel > -160 -> "left"; else -> "" }
+            val lateral = endSnap * abs(Math.sin(Math.toRadians(rel)))
+            val deadEnd = g.adj[path.last()].size <= 1
+            when {
+                endSnap < 5 -> ""
+                // Past the end of a road that stops: straight ahead, not beside it.
+                deadEnd && abs(rel) <= 60 -> "ahead"
+                // Within a few meters of the road line the side cannot be known from map positions.
+                lateral < 6 -> ""
+                rel > 20 && rel < 160 -> "right"
+                rel < -20 && rel > -160 -> "left"
+                else -> ""
+            }
         }
         steps.add(RouteStep(
-            instruction = "Arrive at destination" + if (endSide.isNotBlank()) ", on your $endSide" else "",
+            instruction = "Arrive at destination" + when (endSide) { "" -> ""; "ahead" -> ", straight ahead"; else -> ", on your $endSide" },
             destinationSide = endSide, spokenAction = "arrive", maneuver = "ARRIVE", roadName = "",
             distanceMeters = endSnap, durationSeconds = endSnap / speed,
             start = pts.last(), end = to, polyline = listOf(pts.last(), to)

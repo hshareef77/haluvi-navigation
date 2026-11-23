@@ -36,7 +36,9 @@ data class RouteStep(
     val end: LatLon?,
     val polyline: List<LatLon>,
     /** Side roads passed on this step without turning (offline routes). */
-    val sideRoads: Int = 0
+    val sideRoads: Int = 0,
+    /** Extra help for this step, e.g. "after about 25 meters, where Chaandhanee Magu turns right, keep straight". */
+    val notes: List<String> = emptyList()
 )
 
 data class Route(

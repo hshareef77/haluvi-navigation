@@ -74,6 +74,7 @@ class MainActivity : Activity() {
 
     override fun onStart() {
         super.onStart()
+        leavingForExternal = false
         visible = true
         AppGraph.uiVisible = true
         AppGraph.location.setInterval(1000L)
@@ -83,7 +84,38 @@ class MainActivity : Activity() {
         updateKeepScreenOn()
     }
 
+    /** True while a file picker, share sheet or system settings page of ours is open (leaving for it is not leaving the app). */
+    var leavingForExternal = false
+
+    /** Leaving the app (not locking the phone) stops everything that runs, unless "Keep running when I leave the app" is on. */
+    private fun stopRunningWhenLeft() {
+        val g = AppGraph
+        if (g.settings.keepRunningInBackground || leavingForExternal || isChangingConfigurations) return
+        val pm = getSystemService(POWER_SERVICE) as android.os.PowerManager
+        if (!pm.isInteractive) return // screen locked with Haluvi open: keep guiding by voice
+        var any = false
+        if (g.nav.isActive) { g.nav.stop(); any = true }
+        if (g.explore.active) { g.explore.toggle(); any = true }
+        if (g.routeTrip.active) { g.routeTrip.stop(silent = true); any = true }
+        if (g.routeRecorder.active) {
+            val bus = g.routeRecorder.busMode
+            val r = g.routeRecorder.finish()
+            if (r != null && r.stops.size >= 2) {
+                if (bus) g.busRoutes.add(mv.haluvi.navigation.data.BusRoute(mv.haluvi.navigation.data.BusRoute.newId(), "", r.name, r.stops.first().name,
+                    r.stops.last().name, "", r.stops.map { mv.haluvi.navigation.data.BusStop(it.name, it.lat, it.lon) }.toMutableList()))
+                else g.routes.add(r)
+            }
+            any = true
+        }
+        if (mv.haluvi.navigation.nav.RoadRecorder.active) { mv.haluvi.navigation.nav.RoadRecorder.cancel(); any = true }
+        if (any) {
+            g.speaker.speak("Haluvi stopped, because you left the app.")
+            mv.haluvi.navigation.nav.NavigationService.updateOrStop(this)
+        }
+    }
+
     override fun onStop() {
+        stopRunningWhenLeft()
         visible = false
         AppGraph.uiVisible = false
         main.removeCallbacks(second)
@@ -258,10 +290,12 @@ class MainActivity : Activity() {
     }
 
     fun openAppSettings() {
+        leavingForExternal = true
         runCatching { startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null))) }
     }
 
     fun openLocationSettings() {
+        leavingForExternal = true
         runCatching { startActivity(Intent(android.provider.Settings.ACTION_LOCATION_SOURCE_SETTINGS)) }
     }
 
@@ -269,6 +303,7 @@ class MainActivity : Activity() {
 
     fun pickFile(mime: Array<String>, result: (Uri?) -> Unit) {
         pendingFileResult = result
+        leavingForExternal = true
         val i = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*").putExtra(Intent.EXTRA_MIME_TYPES, mime)
         @Suppress("DEPRECATION")
         runCatching { startActivityForResult(i, 2001) }.onFailure { pendingFileResult = null; say("No file picker is available.") }
@@ -276,6 +311,7 @@ class MainActivity : Activity() {
 
     fun createFile(name: String, mime: String, result: (Uri?) -> Unit) {
         pendingFileResult = result
+        leavingForExternal = true
         val i = Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(mime).putExtra(Intent.EXTRA_TITLE, name)
         @Suppress("DEPRECATION")
         runCatching { startActivityForResult(i, 2002) }.onFailure { pendingFileResult = null; say("No file picker is available.") }

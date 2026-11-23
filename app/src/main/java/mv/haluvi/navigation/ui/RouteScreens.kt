@@ -200,12 +200,13 @@ class RouteTripScreen : Screen() {
         }
         val (root, ui, bar) = UiBuilder.withBottomBar(host)
         titleView = ui.title("Riding ${r.name}" + (trip.targetStop?.let { " to ${it.name}" } ?: ""))
-        next = ui.card(nextText())
+        // Double tap the Next card to hear it again.
+        next = ui.card(nextText()).also { c ->
+            c.isClickable = true
+            c.setOnClickListener { host.speak(listOf(nextText(), progressText()).joinToString(" ")) }
+            androidx.core.view.ViewCompat.replaceAccessibilityAction(c, androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_CLICK, "hear again", null)
+        }
         progress = ui.info(progressText())
-        ui.row(
-            "Repeat" to { host.speak(trip.repeatText()) },
-            "Where am I" to { whereAmI(host) }
-        )
         ui.button("Back to routes") { host.back() }
         bar.row(
             "More" to { host.show { ChoiceScreen("More", r.name, moreOptions()) } },
@@ -228,13 +229,16 @@ class RouteTripScreen : Screen() {
         val trip = AppGraph.routeTrip
         val t = trip.targetStop ?: return ""
         val left = trip.stopsLeft
-        return (if (left == 1) "1 stop left." else "$left stops left.") + " Your stop: ${t.name}."
+        val v = AppGraph.location.fix?.speedMps
+        val speed = if (v == null || v < 0.5) "" else ", ${(v * 3.6).toInt()} km/h"
+        return (if (left == 1) "1 stop left" else "$left stops left") + ", your stop: ${t.name}$speed."
     }
 
     /** The last announcement, and fixing a bus route on a ride (saved for your next rides). */
     private fun moreOptions(): List<Pair<String, () -> Unit>> {
         val trip = AppGraph.routeTrip
         val opts = ArrayList<Pair<String, () -> Unit>>()
+        opts.add("Where am I" to { whereAmI(host) })
         opts.add("Last announcement" to { host.speak(trip.lastMessage.ifBlank { "Nothing yet." }) })
         val bus = trip.busRouteId?.let { AppGraph.busRoutes.byId(it) }
         if (bus != null && !bus.isFerry) {

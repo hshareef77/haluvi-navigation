@@ -32,6 +32,7 @@ object OfflineDownload {
 
 fun shareText(host: MainActivity, subject: String, text: String) {
     val i = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_SUBJECT, subject).putExtra(Intent.EXTRA_TEXT, text)
+    host.leavingForExternal = true
     runCatching { host.startActivity(Intent.createChooser(i, subject)) }
 }
 

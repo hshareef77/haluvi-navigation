@@ -15,7 +15,12 @@ data class NamedRoad(
     /** For recorded roads: "narrow", "normal" or "wide". */
     val width: String = "",
     /** When it was shared with OpenStreetMap as a note (0 = not shared). */
-    var sharedMs: Long = 0
+    var sharedMs: Long = 0,
+    /**
+     * A straight road from coast to coast ([points]: its two ends at the coast). Map road pieces along the line get
+     * its name, missing pieces are added, and it is joined to every road it crosses.
+     */
+    val straight: Boolean = false
 ) {
     val lengthMeters: Double get() = RoadNames.length(points)
 }
@@ -39,7 +44,7 @@ class RoadNames(private val file: File) {
     /** Adds a name; a named road covering mostly the same line is replaced. */
     @Synchronized
     fun add(islandKey: String, name: String, points: List<DoubleArray>): NamedRoad {
-        items.removeAll { !it.recorded && it.islandKey == islandKey && matches(points, it.points) && matches(it.points, points) }
+        items.removeAll { !it.recorded && !it.straight && it.islandKey == islandKey && matches(points, it.points) && matches(it.points, points) }
         val n = NamedRoad(java.util.UUID.randomUUID().toString(), islandKey, name.trim(), points, System.currentTimeMillis())
         items.add(n)
         save()
@@ -54,6 +59,19 @@ class RoadNames(private val file: File) {
         save()
         return n
     }
+
+    /** Makes a road straight from coast [a] to coast [b] (replacing an earlier straight road with the same name). */
+    @Synchronized
+    fun addStraight(islandKey: String, name: String, a: DoubleArray, b: DoubleArray): NamedRoad {
+        items.removeAll { it.straight && it.islandKey == islandKey && it.name.equals(name.trim(), true) }
+        val n = NamedRoad(java.util.UUID.randomUUID().toString(), islandKey, name.trim(), listOf(a, b), System.currentTimeMillis(), straight = true)
+        items.add(n)
+        save()
+        return n
+    }
+
+    @Synchronized
+    fun straightFor(islandKey: String, name: String): NamedRoad? = items.firstOrNull { it.straight && it.islandKey == islandKey && it.name.equals(name, true) }
 
     @Synchronized
     fun rename(id: String, name: String) { items.firstOrNull { it.id == id }?.name = name.trim(); save() }
@@ -72,7 +90,7 @@ class RoadNames(private val file: File) {
     fun apply(islandKey: String, roads: List<DownloadedRoad>): List<DownloadedRoad> {
         val mine = items.filter { it.islandKey == islandKey }
         if (mine.isEmpty()) return roads
-        val named = mine.filter { !it.recorded }
+        val named = mine.filter { !it.recorded && !it.straight }
         val out = roads.map { r ->
             val n = named.firstOrNull { matches(r.points, it.points) }
             if (n != null) r.copy(name = n.name, userNamed = true) else r
@@ -105,7 +123,9 @@ class RoadNames(private val file: File) {
             val kind = when (rec.width) { "narrow" -> "footway"; "wide" -> "tertiary"; else -> "residential" }
             out.add(DownloadedRoad(rec.name, pts, kind, false, userNamed = rec.name.isNotBlank(), recorded = true))
         }
-        return out
+        var result: List<DownloadedRoad> = out
+        for (st in mine.filter { it.straight && it.points.size >= 2 }) result = StraightRoads.apply(result, st.name, st.points.first(), st.points.last())
+        return result
     }
 
     /** For the backup file. */
@@ -115,7 +135,7 @@ class RoadNames(private val file: File) {
         items.forEach { n ->
             val pts = JSONArray(); n.points.forEach { p -> pts.put(JSONArray().put(p[0]).put(p[1])) }
             arr.put(JSONObject().put("island", n.islandKey).put("name", n.name).put("points", pts)
-                .put("recorded", n.recorded).put("width", n.width).put("shared", n.sharedMs))
+                .put("recorded", n.recorded).put("width", n.width).put("shared", n.sharedMs).put("straight", n.straight))
         }
         return arr
     }
@@ -131,9 +151,11 @@ class RoadNames(private val file: File) {
             if (points.size >= 2) {
                 val island = o.getString("island")
                 val recorded = o.optBoolean("recorded")
-                items.removeAll { it.islandKey == island && it.recorded == recorded && matches(points, it.points) && matches(it.points, points) }
+                val straight = o.optBoolean("straight")
+                if (straight) items.removeAll { it.straight && it.islandKey == island && it.name.equals(o.getString("name"), true) }
+                else items.removeAll { !it.straight && it.islandKey == island && it.recorded == recorded && matches(points, it.points) && matches(it.points, points) }
                 items.add(NamedRoad(java.util.UUID.randomUUID().toString(), island, o.getString("name"), points, System.currentTimeMillis(),
-                    recorded, o.optString("width"), o.optLong("shared")))
+                    recorded, o.optString("width"), o.optLong("shared"), straight))
                 n++
             }
         }
@@ -151,7 +173,7 @@ class RoadNames(private val file: File) {
                 val pts = o.getJSONArray("points")
                 items.add(NamedRoad(o.getString("id"), o.getString("island"), o.getString("name"),
                     (0 until pts.length()).map { j -> val p = pts.getJSONArray(j); doubleArrayOf(p.getDouble(0), p.getDouble(1)) },
-                    o.optLong("saved"), o.optBoolean("recorded"), o.optString("width"), o.optLong("shared")))
+                    o.optLong("saved"), o.optBoolean("recorded"), o.optString("width"), o.optLong("shared"), o.optBoolean("straight")))
             }
         }
     }
@@ -162,7 +184,7 @@ class RoadNames(private val file: File) {
             val pts = JSONArray()
             n.points.forEach { p -> pts.put(JSONArray().put(p[0]).put(p[1])) }
             arr.put(JSONObject().put("id", n.id).put("island", n.islandKey).put("name", n.name).put("points", pts).put("saved", n.savedMs)
-                .put("recorded", n.recorded).put("width", n.width).put("shared", n.sharedMs))
+                .put("recorded", n.recorded).put("width", n.width).put("shared", n.sharedMs).put("straight", n.straight))
         }
         runCatching { file.writeText(arr.toString()) }
     }

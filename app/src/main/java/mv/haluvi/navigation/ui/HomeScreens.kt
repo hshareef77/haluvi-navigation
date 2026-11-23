@@ -110,6 +110,21 @@ class NavigationScreen : Screen() {
                     host.speak("Saved."); rebuild()
                 }
             }
+            val arrivedPlace = last?.takeIf { it.kind == mv.haluvi.navigation.nav.NavKind.PLACE }?.placeId?.let { g.store.byId(it) }
+            if (arrivedPlace != null) ui.button("Wrong side? Fix it") {
+                fun fix(side: String) {
+                    val f = g.location.freshFix(15_000)
+                    if (f == null || f.accuracy > 30) { host.speak("GPS is not accurate enough. Stand on the road in front of the place and try again."); return }
+                    placeAtSide(arrivedPlace, f, side); g.store.update(arrivedPlace)
+                    host.speak(if (side == "here") "Saved. ${arrivedPlace.name} is here." else "Saved. Next time: ${arrivedPlace.name} on your $side."); host.back()
+                }
+                host.show { ChoiceScreen("Where is ${arrivedPlace.name} really?",
+                    "Stand on the road in front of it, facing the way you walked. This fixes the place for every future trip.", listOf(
+                        "On my left" to { fix("left") },
+                        "On my right" to { fix("right") },
+                        "Here, in front of me" to { fix("here") }
+                    )) }
+            }
             val start = nav.lastStart
             if (last != null && start != null) {
                 ui.button("Go back to start") {
@@ -125,12 +140,13 @@ class NavigationScreen : Screen() {
         val (root, ui, bar) = UiBuilder.withBottomBar(host)
         val isIsland = t.kind == mv.haluvi.navigation.nav.NavKind.ISLAND
         titleView = ui.title("Going to ${t.name}")
-        next = ui.card(nextText())
+        // Double tap the Next card to hear it again (instead of a Repeat button).
+        next = ui.card(nextText()).also { c ->
+            c.isClickable = true
+            c.setOnClickListener { host.speak(listOf(nextText(), progressText()).joinToString(" ")) }
+            androidx.core.view.ViewCompat.replaceAccessibilityAction(c, androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_CLICK, "hear again", null)
+        }
         progress = ui.info(progressText())
-        ui.row(
-            "Repeat" to { host.speak(nav.repeatText()) },
-            "Where is it?" to { host.speak(nav.whereIsItText()) }
-        )
         if (isIsland) ui.button("Islands on the way") {
             val f = g.location.fix
             if (f == null) { host.speak("Waiting for GPS."); return@button }
@@ -147,6 +163,7 @@ class NavigationScreen : Screen() {
             "More" to {
                 val s = g.settings
                 val opts = arrayListOf<Pair<String, () -> Unit>>(
+                    "Where is it?" to { host.speak(nav.whereIsItText()) },
                     "What's in this direction" to { host.speak(Surroundings.inDirection()) }
                 )
                 if (!isIsland) opts.add("Travel: ${s.travelMode.label}. Switch" to {
@@ -184,13 +201,15 @@ class NavigationScreen : Screen() {
         return nav.instructionText.ifBlank { "Starting." }
     }
 
-    /** "73 meters left, about 1 minute. Step 2 of 4." */
+    /** "73 meters, 1 minute, 4 km/h": distance left, time left, your speed. */
     private fun progressText(): String {
         val nav = AppGraph.nav
-        val r = nav.route
-        val step = if (r != null && nav.target?.kind == mv.haluvi.navigation.nav.NavKind.PLACE && r.steps.size > 1)
-            " Step ${minOf(nav.stepIndex + 1, r.steps.size)} of ${r.steps.size}." else ""
-        return nav.distanceText.ifBlank { "Waiting for GPS." } + step
+        val m = nav.remainingMeters ?: return nav.distanceText.ifBlank { "Waiting for GPS." }
+        val parts = arrayListOf(Phrases.distance(m))
+        nav.etaSeconds?.let { parts.add(mv.haluvi.navigation.core.Fmt.duration(it)) }
+        val v = nav.speedNow
+        parts.add(if (v == null || v < 0.3) "standing" else "${(v * 3.6).let { if (it < 10) String.format(java.util.Locale.US, "%.1f", it).removeSuffix(".0") else it.toInt().toString() }} km/h")
+        return parts.joinToString(", ")
     }
 
     override fun onLive() {

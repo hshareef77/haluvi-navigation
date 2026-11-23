@@ -28,17 +28,25 @@ private fun plural(n: Int, word: String) = "$n $word" + if (n == 1) "" else "s"
 fun simpleStep(r: Route, i: Int, destName: String): String {
     val s = r.steps[i]
     if (s.maneuver == "ARRIVE" || i == r.steps.size - 1 && s.spokenAction == "arrive") {
-        return "Arrive at $destName" + if (s.destinationSide.isNotBlank()) ", on your ${s.destinationSide}." else "."
+        return "Arrive at $destName" + when (s.destinationSide) {
+            "left", "right" -> ", on your ${s.destinationSide}."
+            "ahead" -> ", straight ahead at the end of the road."
+            else -> "."
+        }
     }
     val head = when {
+        // The phone vibrates when it points along the route, so this works without knowing north or south.
         i == 0 && s.spokenAction.startsWith("head") -> "Start" + (if (s.roadName.isNotBlank()) " on ${s.roadName}" else "") +
-            ", heading " + s.spokenAction.removePrefix("head").trim()
+            ". Turn until the phone vibrates, then"
         s.spokenAction.isNotBlank() -> s.spokenAction.replaceFirstChar { it.uppercase() }
         else -> s.instruction
     }
     val go = if (s.distanceMeters >= 3) " Go straight ${about(s.distanceMeters)}." else ""
     val side = if (s.sideRoads > 0) " You pass ${plural(s.sideRoads, "side road")}." else ""
-    return "$head.$go$side"
+    val notes = s.notes.joinToString("") { " " + it.replaceFirstChar { c -> c.uppercase() } + "." }
+    // "Start on X. Turn until the phone vibrates, then go straight about 25 meters."
+    if (head.endsWith(", then")) return head + go.replaceFirst(" Go", " go") + side + notes
+    return "$head.$go$side$notes"
 }
 
 /** "450 meters, about 6 minutes, 2 turns, 1 main road to cross, mostly on Majeedhee Magu." */

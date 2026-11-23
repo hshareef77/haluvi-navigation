@@ -82,6 +82,10 @@ class NavigationEngine(
     var altitudeText = ""; private set
     var gpsText = ""; private set
     var routeMessage = ""; private set
+    /** For the progress line: meters and seconds left, and your speed (m/s). */
+    var remainingMeters: Double? = null; private set
+    var etaSeconds: Double? = null; private set
+    val speedNow: Double? get() = smoothedSpeed
 
     /** One short line: what kind of guidance is used now. */
     val guidanceText: String get() {
@@ -217,7 +221,7 @@ class NavigationEngine(
         main.removeCallbacks(ticker)
         target = null
         route = null; stepIndex = 0; routeBusy = false
-        routeMessage = ""; instructionText = ""; distanceText = ""; directionText = ""
+        routeMessage = ""; instructionText = ""; distanceText = ""; directionText = ""; remainingMeters = null; etaSeconds = null
         speedText = ""; altitudeText = ""; gpsText = ""
         spokenManeuvers.clear(); offRouteCount = 0; lastRouteRequestMs = 0
         stepLiveIndex = -1; stepLiveRemaining = null; lastRemaining = null
@@ -281,6 +285,7 @@ class NavigationEngine(
         } else {
             val eta = if (speed != null && speed >= 0.3) ", about ${Fmt.duration(dist / speed)}" else ""
             distanceText = "${Phrases.distance(dist)} left$eta."
+            remainingMeters = dist; etaSeconds = if (speed != null && speed >= 0.3) dist / speed else null
             instructionText = "Destination ${Phrases.where(heading, bearing)}."
             directDistanceSpeech(t, dist, bearing, heading)
             if (t.kind == NavKind.PLACE) maybeRequestRoute(f)
@@ -321,9 +326,9 @@ class NavigationEngine(
             // The road runs both ways: use the way you are moving, or else the way towards the destination.
             val ref = if (moving) f.bearing!! else bearing
             val dirB = if (Geo.angleBetween(ref, roadB) <= 90) roadB else Geo.normalize(roadB + 180)
-            return sideWord(dirB, bearing, d) to 2
+            return sideWord(dirB, bearing, d, sure = t.access != null) to 2
         }
-        if (moving) return sideWord(f.bearing!!, bearing, d) to 1
+        if (moving) return sideWord(f.bearing!!, bearing, d, sure = t.access != null) to 1
         return null
     }
 
@@ -332,12 +337,14 @@ class NavigationEngine(
      * you travel along (not as an angle), so a shop 10 m beside the road is "on your right" also from 60 m away.
      * "ahead" only when it is within 3 m of the line (for example at the end of the road).
      */
-    private fun sideWord(heading: Double, bearing: Double, d: Double): String {
+    private fun sideWord(heading: Double, bearing: Double, d: Double, sure: Boolean = false): String {
         val diff = Geo.headingDifference(heading, bearing) // positive = target to the left
         val r = Math.toRadians(diff)
         val along = d * kotlin.math.cos(r)
         val lateral = d * kotlin.math.abs(kotlin.math.sin(r))
-        return when { along < -5 -> "behind"; lateral < 3 -> "ahead"; diff > 0 -> "left"; else -> "right" }
+        // Map positions can be several meters off: within 6 m of the road line the side is not certain,
+        // unless you saved the place with its side yourself ([sure]).
+        return when { along < -5 -> "behind"; lateral < 3 && sure -> "ahead"; lateral < 6 && !sure -> "near"; diff > 0 -> "left"; else -> "right" }
     }
 
     /** Decides the side near the end (60 m walking, 200 m driving) and keeps it, so it does not change at the last moment. */
@@ -354,9 +361,10 @@ class NavigationEngine(
     private fun sidePhrase(f: Fix, t: Destination): String {
         val side = lockedSide ?: sideNow(f, t, route)?.first?.takeIf { it != "behind" }
         return when (side) {
-            "left", "right" -> "destination on your $side"
-            "ahead" -> "destination straight ahead"
-            else -> "destination ${Phrases.where(travelHeading(f), Geo.bearing(f.lat, f.lon, t.lat, t.lon))}"
+            "left", "right" -> "${t.name} on your $side"
+            "ahead" -> "${t.name} straight ahead"
+            "near" -> "${t.name}, close to the road"
+            else -> "${t.name} ${Phrases.where(travelHeading(f), Geo.bearing(f.lat, f.lon, t.lat, t.lon))}"
         }
     }
 
@@ -497,8 +505,9 @@ class NavigationEngine(
             else -> {
                 val side = lockedSide ?: sideNow(f, t, route)?.first?.takeIf { it != "behind" }
                 when {
-                    side == "left" || side == "right" -> "Arrived at ${t.name}, destination on your $side."
+                    side == "left" || side == "right" -> "Arrived at ${t.name}, on your $side."
                     side == "ahead" -> "Arrived at ${t.name}, straight ahead."
+                    side == "near" -> "Arrived at ${t.name}, close to the road. The side is not certain."
                     Geo.distance(f.lat, f.lon, t.lat, t.lon) >= 4 ->
                         "Arrived at ${t.name}, ${Phrases.where(travelHeading(f), Geo.bearing(f.lat, f.lon, t.lat, t.lon))}."
                     else -> "Arrived at ${t.name}."
@@ -682,13 +691,15 @@ class NavigationEngine(
         if (r.distanceMeters > 0 && r.durationSeconds > 0) sec = r.durationSeconds * (remaining / r.distanceMeters)
         if (speed != null && speed >= 0.3) { val live = remaining / speed; sec = sec?.let { it * 0.65 + live * 0.35 } ?: live }
         distanceText = "${Phrases.distance(remaining)} left" + (sec?.let { ", about ${Fmt.duration(it)}" } ?: "") + "."
+        remainingMeters = remaining; etaSeconds = sec
 
         val following = r.steps.getOrNull(stepIndex + 1)
         val current = r.steps.getOrNull(stepIndex)
         val d = stepRemaining?.roundToInt()
         val driving = settings.travelMode == TravelMode.DRIVING
         val gSide = lockedSide ?: r.steps.lastOrNull { it.destinationSide.isNotBlank() }?.destinationSide
-        val arriveText = when (gSide) { "left", "right" -> "destination on your $gSide"; "ahead" -> "destination straight ahead"; else -> "arrive at destination" }
+        val destName = target?.name ?: "destination"
+        val arriveText = when (gSide) { "left", "right" -> "$destName on your $gSide"; "ahead" -> "$destName straight ahead"; "near" -> "$destName, close to the road"; else -> "arrive at $destName" }
         val nowDist = if (driving) 25 else 8
         instructionText = if (following != null) {
             val man = maneuverText(following)
@@ -769,7 +780,9 @@ class NavigationEngine(
         val f = location.fix ?: return
         // In a moving car or boat the phone is not being pointed; pointing vibration would mislead.
         if ((f.speedMps ?: 0.0) > 3.0) { if (pointing) { pointing = false; haptics.stopFocus() }; return }
-        val bearing = Geo.bearing(f.lat, f.lon, t.lat, t.lon)
+        // Only while Haluvi is on screen: never vibrate from the background or a locked phone in a pocket.
+        if (!mv.haluvi.navigation.AppGraph.uiVisible) { if (pointing) { pointing = false; haptics.stopFocus() }; return }
+        val bearing = aimBearing(f, t)
         val diff = Geo.headingDifference(heading, bearing)
         val a = abs(diff)
         val tol = settings.focusAccuracy.toDouble()
@@ -788,6 +801,23 @@ class NavigationEngine(
             }
         }
         pointStatus = status
+    }
+
+    /** The way to walk: along the route (a point about 15 m ahead on it), else straight to the destination. */
+    private fun aimBearing(f: Fix, t: Destination): Double {
+        val r = route
+        if (r != null && t.kind == NavKind.PLACE && Geo.distance(f.lat, f.lon, t.lat, t.lon) > 20) {
+            val line = r.steps.drop(stepIndex).take(2).flatMap { it.polyline }
+            if (line.size >= 2) {
+                var bi = 0; var bd = Double.MAX_VALUE
+                line.forEachIndexed { i, p -> val d = Geo.distance(f.lat, f.lon, p.lat, p.lon); if (d < bd) { bd = d; bi = i } }
+                var j = bi
+                while (j < line.size - 1 && Geo.distance(f.lat, f.lon, line[j].lat, line[j].lon) < 15) j++
+                val p = line[j]
+                if (Geo.distance(f.lat, f.lon, p.lat, p.lon) >= 3) return Geo.bearing(f.lat, f.lon, p.lat, p.lon)
+            }
+        }
+        return Geo.bearing(f.lat, f.lon, t.lat, t.lon)
     }
 
     fun notificationText(): String = when {

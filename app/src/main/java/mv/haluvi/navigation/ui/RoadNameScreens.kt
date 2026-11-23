@@ -117,6 +117,13 @@ class RoadOptionsScreen(private val id: String) : Screen() {
         ui.info("${if (n.recorded) "Recorded by you" else "Your name for a map road"}, $island, ${Phrases.distance(n.lengthMeters)}." +
             (if (n.sharedMs > 0) " Already shared with OpenStreetMap." else " Not shared yet."))
         ui.button("Rename") { host.show { RenameRoadScreen(n) } }
+        if (!n.straight && n.name.isNotBlank()) {
+            val existing = g.store.roadNames.straightFor(n.islandKey, n.name)
+            if (existing != null) ui.button("Undo: ${n.name} straight to the coast") {
+                g.store.roadNames.delete(existing.id); RoadDetector.version++
+                host.speak("${n.name} is back as on the map."); rebuild()
+            } else ui.button("Make this road straight to the coast") { makeStraight(host, n) }
+        }
         ui.button(if (n.sharedMs > 0) "Share with OpenStreetMap again" else "Share with OpenStreetMap") {
             host.show { ConfirmScreen("Send a public OpenStreetMap note: \"" + mv.haluvi.navigation.net.OsmNotes.text(n, island).substringBefore(" Line:") +
                 "\" The road's position is included. Send?", "Send") {
@@ -263,4 +270,87 @@ class UnnamedRoadsScreen : Screen() {
         ui.button("Back") { host.back() }
         return scroll
     }
+}
+
+
+/** Straight runs of a road (segments in the same direction), longest first: (first point, last point, length). */
+private fun straightRuns(pts: List<DoubleArray>): List<Triple<DoubleArray, DoubleArray, Double>> {
+    val out = ArrayList<Triple<DoubleArray, DoubleArray, Double>>()
+    if (pts.size < 2) return out
+    var start = 0
+    var dir: Double? = null
+    var len = 0.0
+    for (i in 0 until pts.size - 1) {
+        val d = mv.haluvi.navigation.core.Geo.distance(pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1])
+        val b = mv.haluvi.navigation.core.Geo.bearing(pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1])
+        if (d < 6) { len += d; continue }
+        if (dir != null && mv.haluvi.navigation.core.Geo.angleBetween(dir, b) > 22) {
+            out.add(Triple(pts[start], pts[i], len)); start = i; len = 0.0
+        }
+        dir = mv.haluvi.navigation.core.Geo.bearing(pts[start][0], pts[start][1], pts[i + 1][0], pts[i + 1][1])
+        len += d
+    }
+    out.add(Triple(pts[start], pts.last(), len))
+    return out.filter { it.third >= 30 }.sortedByDescending { it.third }
+}
+
+/** Where a line through [a] and [b] meets the island coast on both sides, or null without an outline. */
+private fun coastEnds(islandKey: String, a: DoubleArray, b: DoubleArray): Pair<DoubleArray, DoubleArray>? {
+    val ring = AppGraph.shapes.ring(islandKey) ?: return null
+    if (ring.size < 3) return null
+    val lat0 = (a[0] + b[0]) / 2; val lon0 = (a[1] + b[1]) / 2
+    val k = Math.cos(Math.toRadians(lat0))
+    fun xy(lat: Double, lon: Double) = doubleArrayOf((lon - lon0) * 111320 * k, (lat - lat0) * 110540)
+    val pa = xy(a[0], a[1]); val pb = xy(b[0], b[1])
+    val len = Math.hypot(pb[0] - pa[0], pb[1] - pa[1])
+    if (len < 1) return null
+    val ux = (pb[0] - pa[0]) / len; val uy = (pb[1] - pa[1]) / len
+    var neg = Double.NEGATIVE_INFINITY; var pos = Double.POSITIVE_INFINITY
+    for (i in ring.indices) {
+        val p1 = xy(ring[i].lat, ring[i].lon); val p2 = xy(ring[(i + 1) % ring.size].lat, ring[(i + 1) % ring.size].lon)
+        val ex = p2[0] - p1[0]; val ey = p2[1] - p1[1]
+        val den = ux * ey - uy * ex
+        if (Math.abs(den) < 1e-9) continue
+        val t = (p1[0] * ey - p1[1] * ex) / den
+        val s = (p1[0] * uy - p1[1] * ux) / den
+        if (s < 0 || s > 1) continue
+        if (t < 0 && t > neg) neg = t
+        if (t >= 0 && t < pos) pos = t
+    }
+    if (neg == Double.NEGATIVE_INFINITY || pos == Double.POSITIVE_INFINITY) return null
+    fun ll(t: Double) = doubleArrayOf(lat0 + (uy * t) / 110540, lon0 + (ux * t) / (111320 * k))
+    return ll(neg) to ll(pos)
+}
+
+private fun compassPair(b: Double): String {
+    val names = listOf("north", "north-east", "east", "south-east", "south", "south-west", "west", "north-west")
+    fun n(x: Double) = names[(((x % 360) + 360 + 22.5) / 45).toInt() % 8]
+    return "${n(b + 180)} to ${n(b)}"
+}
+
+/** Makes a named road straight from coast to coast; asks which way it runs when the road has several straight parts. */
+fun makeStraight(host: MainActivity, n: NamedRoad) {
+    val g = AppGraph
+    val runs = straightRuns(n.points)
+    if (runs.isEmpty()) { host.speak("This road has no straight part long enough."); return }
+    fun use(run: Triple<DoubleArray, DoubleArray, Double>) {
+        val ends = coastEnds(n.islandKey, run.first, run.second)
+        if (ends == null) { host.speak("This island has no outline, so the coast is not known. Record the rest of the road by walking it."); return }
+        val total = mv.haluvi.navigation.core.Geo.distance(ends.first[0], ends.first[1], ends.second[0], ends.second[1])
+        host.show { ConfirmScreen("Make ${n.name} one straight road from coast to coast, about ${Phrases.distance(total)}? " +
+            "Map roads along it get this name, missing parts are added, and it is joined at every crossing. " +
+            "The ends at the coast can be about 20 to 40 meters off. You can undo it.", "Make it straight") {
+            g.store.roadNames.addStraight(n.islandKey, n.name, ends.first, ends.second)
+            RoadDetector.version++
+            host.speak("${n.name} is now straight from coast to coast."); host.back()
+        } }
+    }
+    if (runs.size == 1) { use(runs[0]); return }
+    host.show { ChoiceScreen("Which way does ${n.name} run?", "Your ${n.name} has parts in different directions. Choose the straight line of the real road.",
+        runs.map { r ->
+            val b = mv.haluvi.navigation.core.Geo.bearing(r.first[0], r.first[1], r.second[0], r.second[1])
+            val mid = doubleArrayOf((r.first[0] + r.second[0]) / 2, (r.first[1] + r.second[1]) / 2)
+            val near = g.store.nearest(mid[0], mid[1]).firstOrNull { it.distance <= 40 && !it.loc.name.startsWith("Unnamed") }?.loc?.name
+            "${compassPair(b)}, ${Phrases.distance(r.third)}" + (near?.let { ", near $it" } ?: "") to { host.back(); use(r) }
+        }) }
 }
