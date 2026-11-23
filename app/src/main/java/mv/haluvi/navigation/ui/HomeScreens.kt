@@ -132,14 +132,16 @@ class NavigationScreen : Screen() {
         }
         // Two rows at the bottom. Upper: What's around me, Where is it?, Background. Lower: Route steps
         // (islands: Islands on the way), Where am I, Explore on or off, Stop.
+        // "Where is Council Office?": the destination's name on the button (long names shortened on screen only).
+        val shortName = if (t.name.length > 25) t.name.take(24).trimEnd() + "…" else t.name
         bar.row(
             "What's around me" to { host.show { AroundMeScreen() } },
-            "Where is it?" to { host.speak(nav.whereIsItText()) },
+            "Where is $shortName?" to { host.speak(nav.whereIsItText()) },
             "Background: ${if (g.settings.backgroundFeedback) "On" else "Off"}" to {
                 g.settings.backgroundFeedback = !g.settings.backgroundFeedback
                 host.say(if (g.settings.backgroundFeedback) "Background on: voice and alerts in other apps" else "Background off"); rebuild()
             }
-        )
+        ).getOrNull(1)?.contentDescription = "Where is ${t.name}?"
         bar.row(
             (if (isIsland) "Islands on the way" else "Route steps") to { routeSteps() },
             "Where am I" to { whereAmI(host) },

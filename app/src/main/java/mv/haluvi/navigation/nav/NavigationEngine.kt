@@ -433,7 +433,9 @@ class NavigationEngine(
         val f = location.fix ?: return "Waiting for GPS."
         val b = Geo.bearing(f.lat, f.lon, t.lat, t.lon)
         val d = Geo.distance(f.lat, f.lon, t.lat, t.lon)
-        return "${t.name}: ${Phrases.where(compass.heading, b).removePrefix("at ")}, ${Phrases.distance(d)}. Point the phone; it vibrates when it points at it."
+        val base = "${t.name}: ${Phrases.where(compass.heading, b).removePrefix("at ")}, ${Phrases.distance(d)} in a straight line."
+        // With a road route the vibration points along the route, so the pointing hint is only given without one.
+        return if (route == null || t.kind == NavKind.ISLAND) "$base Point the phone; it vibrates when it points at it." else base
     }
 
     private fun directDistanceSpeech(t: Destination, dist: Double, bearing: Double, heading: Double) {
