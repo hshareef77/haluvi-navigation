@@ -309,4 +309,17 @@ fun openTripAfterNavigation(host: MainActivity) {
         g.settings.placeFromId = ""
         host.showTrip { PlacesScreen() }
     }
+    // Arrived (not stopped): the arrival with its side on top, with only Home; Back shows the trip screen.
+    val arrived = g.nav.lastArrivalText
+    if (arrived.isNotBlank()) host.show { ArrivalScreen(arrived) }
+}
+
+/** "Arrived at Canopus, on your right." with one button, Home. Back goes to the Places or Islands screen. */
+class ArrivalScreen(private val text: String) : Screen() {
+    override fun create(): android.view.View {
+        val (scroll, ui) = UiBuilder.scrolling(host)
+        titleView = ui.title(text)
+        ui.button("Home", color = UiColors.BUTTON_ON) { host.showHome() }
+        return scroll
+    }
 }
