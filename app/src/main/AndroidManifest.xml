@@ -21,6 +21,7 @@
     </queries>
     <uses-feature android:name="android.hardware.sensor.compass" android:required="false" />
 
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
     <application
         android:name=".HaluviApp"
         android:allowBackup="true"
@@ -46,5 +47,6 @@
             android:name=".nav.NavigationService"
             android:exported="false"
             android:foregroundServiceType="location" />
+    <provider android:name="mv.haluvi.updates.UpdateFileProvider" android:authorities="${applicationId}.haluviupdates" android:exported="false" android:grantUriPermissions="true"><meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/haluvi_update_paths"/></provider>
     </application>
 </manifest>
