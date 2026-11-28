@@ -28,7 +28,7 @@ import mv.haluvi.navigation.AppGraph
  * filters) and rebuild their views when shown again.
  */
 class MainActivity : Activity() {
-    private val haluviUpdater by lazy { mv.haluvi.updates.HaluviUpdater(this) }
+    private val haluviUpdater by lazy { mv.haluvi.updates.HaluviUpdater(this) { safeUpdateCheck() } }
     private fun safeUpdateCheck() = !AppGraph.nav.isActive && !AppGraph.routeTrip.active && !AppGraph.explore.active
     override fun onResume() { super.onResume(); if (safeUpdateCheck() && AppGraph.settings.guideDone) haluviUpdater.resume() }
     fun checkForUpdates() { if (safeUpdateCheck()) haluviUpdater.check(true) else say("Finish navigation before updating.") }
