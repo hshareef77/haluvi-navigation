@@ -83,28 +83,28 @@ jobs:
           application-name: "Haluvi Navigation"
           package-name: mv.haluvi.navigation
           version-code: ${{ steps.version.outputs['version-code'] }}
-          expected-cert-sha256: ${{ vars.ANDROID_SIGNING_CERT_SHA256 }}
+          signing-cert-sha256: ${{ vars.ANDROID_SIGNING_CERT_SHA256 }}
       - name: Upload signed APK
         if: inputs.format == 'apk'
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ steps.standard_release.outputs.asset_name }}
-          path: ${{ steps.standard_release.outputs.asset_path }}
+          name: ${{ steps.standard_release.outputs['asset-name'] }}
+          path: ${{ steps.standard_release.outputs['asset-path'] }}
           if-no-files-found: error
       - name: Upload Google Play bundle
         if: inputs.format == 'aab'
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ steps.standard_release.outputs.asset_name }}
-          path: ${{ steps.standard_release.outputs.asset_path }}
+          name: ${{ steps.standard_release.outputs['asset-name'] }}
+          path: ${{ steps.standard_release.outputs['asset-path'] }}
           if-no-files-found: error
       - name: Publish verified GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
           APPLICATION_NAME: "Haluvi Navigation"
-          VERSION_NAME: ${{ steps.standard_release.outputs.version_name }}
+          VERSION_NAME: ${{ steps.standard_release.outputs['version-name'] }}
           VERSION_CODE: ${{ steps.version.outputs['version-code'] }}
-          ASSET_PATH: ${{ steps.standard_release.outputs.asset_path }}
+          ASSET_PATH: ${{ steps.standard_release.outputs['asset-path'] }}
         shell: bash
         run: |
           set -euo pipefail
