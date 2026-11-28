@@ -28,6 +28,10 @@ import mv.haluvi.navigation.AppGraph
  * filters) and rebuild their views when shown again.
  */
 class MainActivity : Activity() {
+    private val haluviUpdater by lazy { mv.haluvi.updates.HaluviUpdater(this) }
+    private fun safeUpdateCheck() = !AppGraph.nav.isActive && !AppGraph.routeTrip.active && !AppGraph.explore.active
+    override fun onResume() { super.onResume(); if (safeUpdateCheck() && AppGraph.settings.guideDone) haluviUpdater.resume() }
+    fun checkForUpdates() { if (safeUpdateCheck()) haluviUpdater.check(true) else say("Finish navigation before updating.") }
     private val stack = ArrayList<Screen>()
     private var current: Screen? = null
     private lateinit var container: FrameLayout
@@ -308,6 +312,7 @@ class MainActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         @Suppress("DEPRECATION")
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == mv.haluvi.updates.HaluviUpdater.INSTALL_REQUEST) { haluviUpdater.onActivityResult(requestCode); return }
         val cb = pendingFileResult ?: return
         pendingFileResult = null
         cb(if (resultCode == RESULT_OK) data?.data else null)
