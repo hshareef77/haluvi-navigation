@@ -5,7 +5,7 @@ plugins {
 android {
     namespace = "mv.haluvi.navigation"
     compileSdk = 35
-    defaultConfig { applicationId = "mv.haluvi.navigation"; minSdk = 26; targetSdk = 35; versionCode = 1; versionName = "1.0" }
+    defaultConfig { applicationId = "mv.haluvi.navigation"; minSdk = 26; targetSdk = 35; versionCode = System.getenv("ANDROID_VERSION_CODE")?.toIntOrNull() ?: 1; versionName = "1.0" }
 
     val keyStorePath = System.getenv("ANDROID_KEYSTORE_PATH")
     if (!keyStorePath.isNullOrBlank()) {
