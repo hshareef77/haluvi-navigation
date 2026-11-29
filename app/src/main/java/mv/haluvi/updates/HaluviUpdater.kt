@@ -28,12 +28,14 @@ class HaluviUpdater(private val activity: Activity, private val safeToUpdate: ()
     private var lastCheck=0L
     private val base="https://raw.githubusercontent.com/hshareef77/haluvi-app-updates/main/distribution/apps/"
     private val downloadPrefix="https://github.com/hshareef77/haluvi-app-updates/releases/download/"
-    private data class Update(val code:Long,val name:String,val notes:String,val required:Boolean,val url:String,val hash:String,val size:Long)
+    private data class Update(val code:Long,val name:String,val notes:String,val required:Boolean,val url:String,val hash:String,val size:Long,val enabled:Boolean=true)
     @Suppress("DEPRECATION")
     private fun installed():Long {
         val p=activity.packageManager.getPackageInfo(id,0)
         return if(Build.VERSION.SDK_INT>=28)p.longVersionCode else p.versionCode.toLong()
     }
+    @Suppress("DEPRECATION")
+    private fun installedName():String = runCatching{activity.packageManager.getPackageInfo(id,0).versionName?:"unknown"}.getOrDefault("unknown")
     private fun connect(url:String):HttpURLConnection {
         val u=URL(url)
         require(u.protocol=="https" && u.userInfo==null)
@@ -54,15 +56,13 @@ class HaluviUpdater(private val activity: Activity, private val safeToUpdate: ()
             }
             val j=JSONObject(String(bytes,Charsets.UTF_8))
             require(j.getInt("schemaVersion")==1 && j.getString("packageName")==id)
-            if(!j.getBoolean("enabled"))return null
             val code=j.getLong("versionCode")
-            if(code<=installed())return null
             val url=j.getString("downloadUrl")
             val hash=j.getString("sha256")
             val size=j.getLong("sizeBytes")
             require(url.startsWith(downloadPrefix)&&URL(url).host=="github.com"&&URL(url).userInfo==null)
             require(hash.matches(Regex("[a-f0-9]{64}"))&&size in 1L..500_000_000L)
-            return Update(code,j.getString("versionName"),j.getString("description"),j.getBoolean("required"),url,hash,size)
+            return Update(code,j.getString("versionName"),j.getString("description"),j.getBoolean("required"),url,hash,size,j.getBoolean("enabled"))
         }finally{c.disconnect()}
     }
     fun check(manual:Boolean=false){
@@ -84,21 +84,18 @@ class HaluviUpdater(private val activity: Activity, private val safeToUpdate: ()
                 if(!safeToUpdate())return@runOnUiThread
                 if(result.isSuccess){
                     val u=result.getOrNull()
-                    prefs.edit().putLong("required",if(u?.required==true)u.code else 0).apply()
-                    if(u!=null)show(u)
-                    else if(manual)message("No update available.")
-                }else if(prefs.getLong("required",0)>installed())blocked()
-                else if(manual)message("Unable to check for updates. Try again.")
+                    val installedCode=installed()
+                    prefs.edit().putLong("required",if(u?.enabled==true&&u.required&&u.code>installedCode)u.code else 0).apply()
+                    if(u==null){if(manual)message("No update has been published for this application.")}
+                    else if(!u.enabled){if(manual)message("Distribution is disabled. No update is being offered.")}
+                    else if(u.code==installedCode){if(manual)message("Installed version: ${installedName()}. Published version: ${u.name}. This version is current.")}
+                    else if(u.code<installedCode){if(manual)message("Installed version: ${installedName()}, version code $installedCode. Published version: ${u.name}, version code ${u.code}. The installed app is newer; no update is needed.")}
+                    else show(u)
+                }else if(manual)message(if(result.exceptionOrNull() is java.net.UnknownHostException) "No internet connection. Connect and try again." else "The update service could not be reached. Try again later.")
             }
         }.start()
     }
     private fun message(text:String){AlertDialog.Builder(activity).setMessage(text).setPositiveButton("OK",null).show()}
-    private fun blocked(){
-        dialog=AlertDialog.Builder(activity).setTitle("Update required").setMessage("Connect to the internet and check again before continuing.")
-            .setCancelable(false).setPositiveButton("Retry"){d,_->d.dismiss();dialog=null;check(true)}
-            .setNegativeButton("Exit"){_,_->activity.finishAffinity()}.create()
-        dialog?.show()
-    }
     private fun show(u:Update){
         val builder=AlertDialog.Builder(activity).setTitle(if(u.required)"Update required" else "Update available")
             .setMessage("New version: "+u.name+"\n\n"+u.notes)
@@ -127,7 +124,8 @@ class HaluviUpdater(private val activity: Activity, private val safeToUpdate: ()
             val result=runCatching{
                 val dir=File(activity.cacheDir,"haluvi-updates").apply{mkdirs()}
                 val file=File(dir,"update.apk")
-                file.delete()
+                val part=File(dir,"update.apk.part")
+                part.delete()
                 try{
                     var url=u.url
                     var c=connect(url)
@@ -142,7 +140,7 @@ class HaluviUpdater(private val activity: Activity, private val safeToUpdate: ()
                         require(c.responseCode==200){"Download failed"}
                         val md=MessageDigest.getInstance("SHA-256")
                         var total=0L;var last=-10
-                        c.inputStream.use{input->file.outputStream().use{out->
+                        c.inputStream.use{input->part.outputStream().use{out->
                             val buf=ByteArray(65536)
                             while(true){require(!cancelled){"Download cancelled"};val n=input.read(buf);if(n<0)break;total+=n;require(total<=u.size);out.write(buf,0,n);md.update(buf,0,n)
                                 val percent=(total*100/u.size).toInt()
@@ -152,12 +150,14 @@ class HaluviUpdater(private val activity: Activity, private val safeToUpdate: ()
                         require(total==u.size)
                         require(md.digest().joinToString(""){"%02x".format(it.toInt() and 255)}==u.hash){"Checksum mismatch"}
                     }finally{c.disconnect()}
-                    @Suppress("DEPRECATION") val archive=activity.packageManager.getPackageArchiveInfo(file.absolutePath,0)?:error("Invalid APK")
+                    @Suppress("DEPRECATION") val archive=activity.packageManager.getPackageArchiveInfo(part.absolutePath,0)?:error("Invalid APK")
                     @Suppress("DEPRECATION") val code=if(Build.VERSION.SDK_INT>=28)archive.longVersionCode else archive.versionCode.toLong()
                     require(archive.packageName==id&&code==u.code&&code>installed()){"Wrong APK version"}
-                    val current=signers(null);require(current.isNotEmpty()&&current==signers(file.absolutePath)){"Signing certificate mismatch"}
+                    val current=signers(null);require(current.isNotEmpty()&&current==signers(part.absolutePath)){"Signing certificate mismatch"}
+                    if(file.exists())file.delete()
+                    require(part.renameTo(file)){"Unable to save verified update."}
                     file
-                }catch(e:Exception){file.delete();throw e}
+                }catch(e:Exception){File(dir,"update.apk.part").delete();throw e}
             }
             activity.runOnUiThread{
                 busy=false;progress.dismiss()
@@ -178,7 +178,7 @@ class HaluviUpdater(private val activity: Activity, private val safeToUpdate: ()
         if(busy)return
         busy=true
         Thread {
-            val approved=runCatching { val latest=manifest(); latest!=null && latest.code==expected.code && latest.hash==expected.hash && latest.url==expected.url }.getOrDefault(false)
+            val approved=runCatching { val latest=manifest(); latest!=null && latest.enabled && latest.code==expected.code && latest.hash==expected.hash && latest.url==expected.url }.getOrDefault(false)
             activity.runOnUiThread {
                 busy=false
                 if(activity.isFinishing||activity.isDestroyed)return@runOnUiThread
@@ -215,7 +215,14 @@ class HaluviUpdater(private val activity: Activity, private val safeToUpdate: ()
         awaitingInstaller=false
         if(activity.isFinishing||activity.isDestroyed)return
         if(installed()>=(pendingUpdate?.code ?: Long.MAX_VALUE)){pending?.delete();pending=null;pendingUpdate=null;return}
-        installationRetry()
+        // Android returns here both after a failed install and after the user cancels.
+        // Do not immediately show the same installer prompt again.
+        val required=pendingUpdate?.required==true
+        val message=if(required)"Installation was cancelled. Try again when you are ready to install the required update." else "Installation was cancelled. The update remains available from Check for app updates."
+        dialog=AlertDialog.Builder(activity).setTitle("Installation cancelled").setMessage(message)
+            .setPositiveButton("OK"){_,_->if(!required){pending?.delete();pending=null;pendingUpdate=null}}
+            .setNegativeButton(if(required)"Retry installation" else "Later"){_,_->if(required){val f=pending;if(f!=null&&f.exists())install(f)}}
+            .create();dialog?.show()
     }
     fun resume(){
         if(awaitingInstaller||!safeToUpdate())return

@@ -11,7 +11,7 @@ android {
         applicationId = "mv.haluvi.navigation"
         minSdk = 26
         targetSdk = 35
-        versionCode = 43
+        versionCode = System.getenv("ANDROID_VERSION_CODE")?.toIntOrNull() ?: 43
         versionName = "3.21.4"
     }
 
