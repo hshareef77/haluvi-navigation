@@ -1,0 +1,87 @@
+name: Haluvi signed update candidate
+on:
+  push:
+    branches: [haluvi-updater-integration]
+    paths: ['.github/workflows/haluvi-signed-candidate.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+      - name: Restore private signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_PASSWORD" ] || [ -z "$KEY_ALIAS" ]; then
+            echo "::error::Android release signing is not configured. Complete Signing Key Management first."
+            exit 1
+          fi
+          umask 077
+          mkdir -p "$RUNNER_TEMP/android-signing"
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/android-signing/release.p12"
+      - name: Build signed APK or AAB
+        env:
+          ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/android-signing/release.p12
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          REQUESTED_FORMAT: apk
+        run: |
+          if [ "$REQUESTED_FORMAT" = 'aab' ]; then
+            gradle --no-daemon :app:bundleRelease
+          else
+            gradle --no-daemon :app:assembleRelease
+          fi
+      - name: Verify candidate APK signatures
+        shell: bash
+        env:
+          CANDIDATE_STORE: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          CANDIDATE_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          signer=$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -1)
+          keyfile="${ANDROID_KEYSTORE_PATH:-$RUNNER_TEMP/android-signing/release.p12}"
+          expected=$(keytool -exportcert -keystore "$keyfile" -storepass "${ANDROID_KEYSTORE_PASSWORD:-$CANDIDATE_STORE}" -alias "${ANDROID_KEY_ALIAS:-$CANDIDATE_ALIAS}" | sha256sum | awk '{print $1}')
+          for apk in app/build/outputs/apk/release/*.apk; do
+            "$signer" verify --print-certs "$apk"
+            actual=$("$signer" verify --print-certs "$apk" | awk '/certificate SHA-256 digest:/ {print tolower($NF);exit}')
+            test "$actual" = "$expected"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: haluvi-permanent-signed-candidate
+          path: app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+          retention-days: 5
+
+      - name: Publish verified installation release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/install-release"
+          signer=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1)
+          aapt="$(dirname "$signer")/aapt"
+          for apk in app/build/outputs/apk/release/*.apk; do
+            "$signer" verify --print-certs "$apk"
+            "$aapt" dump badging "$apk" | head -1 > "$RUNNER_TEMP/apk-version.txt"
+            cp "$apk" "$RUNNER_TEMP/install-release/haluvi-navigation-$(basename "$apk")"
+          done
+          cat "$RUNNER_TEMP/apk-version.txt"
+          tag="haluvi-update-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          gh release create "$tag" "$RUNNER_TEMP/install-release/"*.apk --target "$GITHUB_SHA" --title "haluvi-navigation signed updater-integrated release" --notes "Permanently signed APK from the updater integration branch. Install over the existing app if Android accepts the signing identity and version. Central update distribution remains separately controlled." --prerelease
+          gh release view "$tag" --json url,assets

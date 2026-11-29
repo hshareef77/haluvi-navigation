@@ -10,6 +10,15 @@ on:
         options:
           - apk
           - aab
+          - buscheck
+      osm:
+        description: First download fresh built-in OpenStreetMap maps (yes or no)
+        required: false
+        default: 'no'
+        type: choice
+        options:
+          - 'no'
+          - 'yes'
 permissions:
   contents: write
 concurrency:
@@ -20,21 +29,46 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Prepare built-in OpenStreetMap maps
+        if: ${{ inputs.osm == 'yes' }}
+        continue-on-error: true
+        run: |
+          python3 -m pip install --quiet --user --break-system-packages osmium || python3 -m pip install --quiet osmium
+          python3 tools/fetch_osm.py
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          git add app/src/main/assets/osm
+          git commit -m "Built-in OpenStreetMap maps updated" || echo "No changes"
+          git push || echo "Push failed; the build still includes the maps"
+      - name: Bus route check (report only, no app build)
+        if: ${{ inputs.format == 'buscheck' }}
+        run: |
+          python3 -m pip install --quiet --user --break-system-packages osmium || python3 -m pip install --quiet osmium
+          python3 tools/bus_routes.py
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          git add reports
+          git commit -m "Bus route check report" || echo "No changes"
+          git push || echo "Push failed"
       - uses: actions/setup-java@v4
+        if: ${{ inputs.format != 'buscheck' }}
         with:
           distribution: temurin
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
+        if: ${{ inputs.format != 'buscheck' }}
         with:
           gradle-version: '8.10.2'
       - name: Reserve permanent Android version code
+        if: ${{ inputs.format != 'buscheck' }}
         id: version
-        uses: hshareef77/haluvi-app-updates/.github/actions/allocate-android-version-code@f722f2bdb9bc9a8608fc1408564077cb5690b43d
+        uses: hshareef77/haluvi-app-updates/.github/actions/allocate-android-version-code@55871796739f3ee34d059ced5fe372b850042590
         with:
           package-name: mv.haluvi.navigation
           minimum-version-code: '44'
           github-token: ${{ github.token }}
       - name: Restore private signing key
+        if: ${{ inputs.format != 'buscheck' }}
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -49,6 +83,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/android-signing"
           printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/android-signing/release.p12"
       - name: Build signed APK or AAB
+        if: ${{ inputs.format != 'buscheck' }}
         env:
           ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/android-signing/release.p12
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -62,6 +97,7 @@ jobs:
             gradle --no-daemon :app:assembleRelease
           fi
       - name: Select requested Android release output
+        if: ${{ inputs.format != 'buscheck' }}
         id: release_output
         env:
           FORMAT: ${{ inputs.format }}
@@ -76,8 +112,9 @@ jobs:
           test -n "$output" && test -s "$output"
           echo "path=$output" >> "$GITHUB_OUTPUT"
       - name: Verify metadata and prepare standard release asset
+        if: ${{ inputs.format != 'buscheck' }}
         id: standard_release
-        uses: hshareef77/haluvi-app-updates/.github/actions/prepare-android-release-asset@f722f2bdb9bc9a8608fc1408564077cb5690b43d
+        uses: hshareef77/haluvi-app-updates/.github/actions/prepare-android-release-asset@55871796739f3ee34d059ced5fe372b850042590
         with:
           artifact-path: ${{ steps.release_output.outputs.path }}
           application-name: "Haluvi Navigation"
@@ -85,20 +122,21 @@ jobs:
           version-code: ${{ steps.version.outputs['version-code'] }}
           signing-cert-sha256: ${{ vars.ANDROID_SIGNING_CERT_SHA256 }}
       - name: Upload signed APK
-        if: inputs.format == 'apk'
+        if: inputs.format != 'buscheck' && (inputs.format == 'apk')
         uses: actions/upload-artifact@v4
         with:
           name: ${{ steps.standard_release.outputs['asset-name'] }}
           path: ${{ steps.standard_release.outputs['asset-path'] }}
           if-no-files-found: error
       - name: Upload Google Play bundle
-        if: inputs.format == 'aab'
+        if: inputs.format != 'buscheck' && (inputs.format == 'aab')
         uses: actions/upload-artifact@v4
         with:
           name: ${{ steps.standard_release.outputs['asset-name'] }}
           path: ${{ steps.standard_release.outputs['asset-path'] }}
           if-no-files-found: error
       - name: Publish verified GitHub release
+        if: ${{ inputs.format != 'buscheck' }}
         env:
           GH_TOKEN: ${{ github.token }}
           APPLICATION_NAME: "Haluvi Navigation"
