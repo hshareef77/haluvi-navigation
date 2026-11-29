@@ -347,13 +347,6 @@ class LocationStore(private val context: Context, private val islands: IslandRep
         saveRoads(islandKey, mergeDownloadedRoads(existing, incoming))
     }
 
-    private fun sameGeometry(a: List<DoubleArray>, b: List<DoubleArray>): Boolean {
-        fun encode(points: List<DoubleArray>) = points.joinToString(";") {
-            (it[0] * 1e7).toLong().toString() + "," + (it[1] * 1e7).toLong().toString()
-        }
-        return encode(a) == encode(b) || encode(a) == encode(b.asReversed())
-    }
-
     /** Keys of islands with downloaded roads. */
     fun roadIslandKeys(): List<String> = roadsDir.listFiles()?.map { it.name.removeSuffix(".json") }.orEmpty()
 
@@ -481,4 +474,11 @@ internal fun mergeDownloadedRoads(existing: List<DownloadedRoad>, incoming: List
         }
     }
     return result
+}
+
+private fun sameGeometry(a: List<DoubleArray>, b: List<DoubleArray>): Boolean {
+    fun encode(points: List<DoubleArray>) = points.joinToString(";") {
+        (it[0] * 1e7).toLong().toString() + "," + (it[1] * 1e7).toLong().toString()
+    }
+    return encode(a) == encode(b) || encode(a) == encode(b.asReversed())
 }

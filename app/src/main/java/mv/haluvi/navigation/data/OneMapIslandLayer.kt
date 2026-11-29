@@ -34,7 +34,7 @@ internal object OneMapIslandLayer {
 
     private fun file(context: Context) = File(context.filesDir, "onemap_islands.json")
 
-    fun load(context: Context) = synchronized(lock) {
+    fun load(context: Context): Unit = synchronized(lock) {
         if (loaded) return
         loaded = true
         runCatching {
@@ -43,6 +43,7 @@ internal object OneMapIslandLayer {
             val rows = root.optJSONArray("islands") ?: JSONArray()
             cache = (0 until rows.length()).mapNotNull { parseStored(rows.optJSONObject(it)) }
         }
+        Unit
     }
 
     fun officialAt(context: Context, lat: Double, lon: Double): OfficialIsland? {
