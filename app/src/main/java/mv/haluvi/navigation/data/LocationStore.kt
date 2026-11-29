@@ -71,7 +71,9 @@ data class SavedLocation(
     var accessLat: Double = 0.0,
     var accessLon: Double = 0.0,
     /** You moved it to this island yourself: automatic re-checks keep it there. */
-    var islandFixed: Boolean = false
+    var islandFixed: Boolean = false,
+    /** Original source metadata retained for imported map records; empty for older/user records. */
+    var sourceData: String = ""
 ) {
     val hasAccess: Boolean get() = accessLat != 0.0 || accessLon != 0.0
     val isDownloadedMapPlace: Boolean get() = source == SOURCE_OSM_MAP
@@ -81,7 +83,8 @@ data class SavedLocation(
         .put("id", id).put("name", name).put("lat", lat).put("lon", lon)
         .put("accuracy", accuracy).put("savedTime", savedTime).put("source", source)
         .put("categoryId", categoryId).put("islandKey", islandKey).put("islandName", islandName)
-        .put("address", address).put("placeId", placeId).put("accessLat", accessLat).put("accessLon", accessLon).put("islandFixed", islandFixed)
+        .put("address", address).put("placeId", placeId).put("accessLat", accessLat).put("accessLon", accessLon)
+        .put("islandFixed", islandFixed).put("sourceData", sourceData)
 
     companion object {
         const val SOURCE_MANUAL = "manual"
@@ -109,7 +112,8 @@ data class SavedLocation(
                 placeId = o.optString("placeId", ""),
                 accessLat = o.optDouble("accessLat", 0.0).takeIf { !it.isNaN() } ?: 0.0,
                 accessLon = o.optDouble("accessLon", 0.0).takeIf { !it.isNaN() } ?: 0.0,
-                islandFixed = o.optBoolean("islandFixed", false)
+                islandFixed = o.optBoolean("islandFixed", false),
+                sourceData = o.optString("sourceData", "")
             ).takeIf { !it.lat.isNaN() && !it.lon.isNaN() }
         }
     }
@@ -118,9 +122,55 @@ data class SavedLocation(
 data class PlaceHit(val loc: SavedLocation, val distance: Double, val bearing: Double)
 
 /** A road or path from the map. [kind] is the OpenStreetMap highway type (residential, footway, ...). */
-data class DownloadedRoad(val name: String, val points: List<DoubleArray>, val kind: String = "", val oneway: Boolean = false, val userNamed: Boolean = false,
-                         /** A road the user recorded by walking (not on the downloaded map). */
-                         val recorded: Boolean = false)
+data class DownloadedRoad(
+    val name: String,
+    val points: List<DoubleArray>,
+    val kind: String = "",
+    val oneway: Boolean = false,
+    val userNamed: Boolean = false,
+    /** A road the user recorded by walking (not on the downloaded map). */
+    val recorded: Boolean = false,
+    /** OpenStreetMap way ID; zero when the source did not provide one. */
+    val osmWayId: Long = 0L,
+    /** OSM node IDs in geometry order; verified only when received with this way from OSM. */
+    val nodeIds: List<Long> = emptyList(),
+    val nodeIdsVerified: Boolean = false,
+    /** All source tags are retained so access and pedestrian rules can be applied without guessing. */
+    val tags: Map<String, String> = emptyMap()
+) {
+    fun toJson(): JSONObject {
+        val pts = JSONArray().apply { points.forEach { put(JSONArray().put(it[0]).put(it[1])) } }
+        return JSONObject().put("name", name).put("points", pts).put("kind", kind).put("oneway", oneway)
+            .put("userNamed", userNamed).put("recorded", recorded)
+            .put("osmWayId", osmWayId).put("nodeIdsVerified", nodeIdsVerified)
+            .put("nodeIds", JSONArray().apply { nodeIds.forEach { put(it) } })
+            .put("tags", JSONObject().apply { tags.forEach { (key, value) -> put(key, value) } })
+    }
+
+    companion object {
+        fun fromJson(o: JSONObject): DownloadedRoad? = runCatching {
+            val pts = o.optJSONArray("points") ?: return null
+            val points = (0 until pts.length()).map { index ->
+                val p = pts.getJSONArray(index)
+                doubleArrayOf(p.getDouble(0), p.getDouble(1))
+            }
+            if (points.size < 2) return null
+            val nodes = o.optJSONArray("nodeIds") ?: JSONArray()
+            val nodeIds = (0 until nodes.length()).map { nodes.optLong(it) }
+            val verified = o.optBoolean("nodeIdsVerified", false) && nodeIds.size == points.size && nodeIds.all { it > 0L }
+            val tagsJson = o.optJSONObject("tags") ?: JSONObject()
+            val tags = buildMap { tagsJson.keys().forEach { key -> put(key, tagsJson.optString(key)) } }
+            DownloadedRoad(
+                o.optString("name"), points, o.optString("kind"), o.optBoolean("oneway"),
+                userNamed = o.optBoolean("userNamed", false), recorded = o.optBoolean("recorded", false),
+                osmWayId = o.optLong("osmWayId").coerceAtLeast(0L),
+                nodeIds = if (verified) nodeIds else emptyList(),
+                nodeIdsVerified = verified,
+                tags = tags
+            )
+        }.getOrNull()
+    }
+}
 
 /**
  * Saved places (manual extra locations, downloaded OpenStreetMap places, saved online results)
@@ -206,6 +256,18 @@ class LocationStore(private val context: Context, private val islands: IslandRep
         return true
     }
 
+    /** Adds an OSM map record by stable element identity, without matching it against personal or Google places. */
+    @Synchronized
+    fun addDownloadedMapPlace(loc: SavedLocation, persist: Boolean = true): Boolean {
+        if (loc.source != SavedLocation.SOURCE_OSM_MAP) return false
+        ensureIsland(loc)
+        val merged = appendMapPlacesPreservingSources(_items, listOf(loc))
+        if (merged.size == _items.size) return false
+        _items.add(loc)
+        if (persist) save()
+        return true
+    }
+
     @Synchronized
     fun update(loc: SavedLocation) {
         ensureIsland(loc)
@@ -271,12 +333,18 @@ class LocationStore(private val context: Context, private val islands: IslandRep
 
     fun saveRoads(islandKey: String, roads: List<DownloadedRoad>) {
         val arr = JSONArray()
-        roads.forEach { r ->
-            val pts = JSONArray()
-            r.points.forEach { p -> pts.put(JSONArray().put(p[0]).put(p[1])) }
-            arr.put(JSONObject().put("name", r.name).put("points", pts).put("kind", r.kind).put("oneway", r.oneway))
-        }
+        roads.forEach { r -> arr.put(r.toJson()) }
         File(roadsDir, safeName(islandKey) + ".json").writeText(arr.toString())
+    }
+
+    /** Add map roads without deleting existing downloaded roads; stable OSM way IDs prevent repeat-download copies. */
+    @Synchronized
+    fun addDownloadedRoads(islandKey: String, incoming: List<DownloadedRoad>) {
+        val existingJson = roadsJson(islandKey)
+        val existing = existingJson?.let { arr ->
+            (0 until arr.length()).mapNotNull { DownloadedRoad.fromJson(arr.optJSONObject(it) ?: return@mapNotNull null) }
+        }.orEmpty()
+        saveRoads(islandKey, mergeDownloadedRoads(existing, incoming))
     }
 
     /** Keys of islands with downloaded roads. */
@@ -300,13 +368,7 @@ class LocationStore(private val context: Context, private val islands: IslandRep
         if (!f.exists()) return emptyList()
         return runCatching {
             val arr = JSONArray(f.readText())
-            (0 until arr.length()).map { i ->
-                val o = arr.getJSONObject(i)
-                val pts = o.getJSONArray("points")
-                DownloadedRoad(o.optString("name"), (0 until pts.length()).map { j ->
-                    val p = pts.getJSONArray(j); doubleArrayOf(p.getDouble(0), p.getDouble(1))
-                }, o.optString("kind"), o.optBoolean("oneway"))
-            }
+            (0 until arr.length()).mapNotNull { i -> DownloadedRoad.fromJson(arr.getJSONObject(i)) }
         }.getOrDefault(emptyList()).let { roadNames.apply(islandKey, it) }
     }
 
@@ -379,4 +441,44 @@ class LocationStore(private val context: Context, private val islands: IslandRep
     }
 
     private fun unescLegacy(s: String) = s.replace("%0A", "\n").replace("%7C", "|").replace("%25", "%").trim()
+}
+
+/** Keep every existing record intact; only avoid re-adding an OSM element with the same stable ID. */
+internal fun appendMapPlacesPreservingSources(
+    existing: List<SavedLocation>,
+    incoming: List<SavedLocation>
+): List<SavedLocation> {
+    val result = existing.toMutableList()
+    val ids = result.asSequence().filter { it.source == SavedLocation.SOURCE_OSM_MAP }.mapTo(HashSet()) { it.id }
+    incoming.forEach { place ->
+        if (place.source == SavedLocation.SOURCE_OSM_MAP && ids.add(place.id)) result += place
+    }
+    return result
+}
+
+/** Refresh changed OSM ways in place while retaining any user naming/recording flags. */
+internal fun mergeDownloadedRoads(existing: List<DownloadedRoad>, incoming: List<DownloadedRoad>): List<DownloadedRoad> {
+    val byId = incoming.filter { it.osmWayId > 0L }.associateBy { it.osmWayId }
+    val result = existing.map { old ->
+        byId[old.osmWayId]?.takeIf { old.osmWayId > 0L }?.copy(
+            userNamed = old.userNamed || byId[old.osmWayId]!!.userNamed,
+            recorded = old.recorded || byId[old.osmWayId]!!.recorded
+        ) ?: old
+    }.toMutableList()
+    val existingIds = existing.mapNotNullTo(HashSet()) { it.osmWayId.takeIf { id -> id > 0L } }
+    for (road in incoming) {
+        if (road.osmWayId > 0L) {
+            if (existingIds.add(road.osmWayId)) result += road
+        } else if (existing.none { sameGeometry(it.points, road.points) } && result.none { sameGeometry(it.points, road.points) }) {
+            result += road
+        }
+    }
+    return result
+}
+
+private fun sameGeometry(a: List<DoubleArray>, b: List<DoubleArray>): Boolean {
+    fun encode(points: List<DoubleArray>) = points.joinToString(";") {
+        (it[0] * 1e7).toLong().toString() + "," + (it[1] * 1e7).toLong().toString()
+    }
+    return encode(a) == encode(b) || encode(a) == encode(b.asReversed())
 }

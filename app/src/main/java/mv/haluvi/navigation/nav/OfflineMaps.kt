@@ -138,9 +138,13 @@ object OfflineMaps {
                 for (p in placeList) {
                     val isl = islandFor(group, p.lat, p.lon, p.address) ?: continue
                     placesBy.getOrPut(isl.key) { ArrayList() }.add(
-                        SavedLocation(SavedLocation.newId(), p.name, p.lat, p.lon, 0.0, source = SavedLocation.SOURCE_OSM_MAP,
+                        SavedLocation(
+                            id = p.sourceId.takeIf { it.isNotBlank() }?.let { "osm:$it" } ?: SavedLocation.newId(),
+                            name = p.name, lat = p.lat, lon = p.lon, accuracy = 0.0,
+                            source = SavedLocation.SOURCE_OSM_MAP,
                             categoryId = p.categoryId.takeIf { it != "other" } ?: Categories.guess(p.name + " " + p.typeText),
-                            islandKey = isl.key, islandName = isl.fullName, address = p.address)
+                            islandKey = isl.key, islandName = isl.fullName, address = p.address,
+                            sourceData = p.sourceData)
                     )
                 }
                 val roadsBy = HashMap<String, MutableList<DownloadedRoad>>()
@@ -149,16 +153,20 @@ object OfflineMaps {
                     val isl = islandFor(group, mid[0], mid[1]) ?: islandFor(group, r.points[0][0], r.points[0][1]) ?: continue
                     roadsBy.getOrPut(isl.key) { ArrayList() }.add(r)
                 }
-                // 4. Replace each island's old map data and save.
+                // 4. Add new source records while leaving all existing places and roads in place.
+                // This includes downloaded Google places and any older offline map records.
                 withContext(Dispatchers.IO) {
                     for (isl in group) {
-                        g.store.deleteDownloadedForIsland(isl.key)
                         val pl = placesBy[isl.key].orEmpty()
                         var added = 0
-                        pl.forEach { if (g.store.add(it, persist = false)) added++ }
+                        pl.forEach { if (g.store.addDownloadedMapPlace(it, persist = false)) added++ }
                         val rl = roadsBy[isl.key].orEmpty()
-                        g.store.saveRoads(isl.key, rl)
-                        statuses()[isl.key] = Status(System.currentTimeMillis(), added, rl.size)
+                        g.store.addDownloadedRoads(isl.key, rl)
+                        statuses()[isl.key] = Status(
+                            System.currentTimeMillis(),
+                            g.store.countDownloadedForIsland(isl.key),
+                            g.store.roadsJson(isl.key)?.length() ?: 0
+                        )
                         places += added; roads += rl.size; done++
                     }
                     g.store.save()

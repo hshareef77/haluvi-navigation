@@ -20,7 +20,7 @@ import kotlin.math.roundToInt
 object OfflineRouter {
     private const val WALK_MPS = 1.3
     private const val DRIVE_MPS = 7.0
-    private val NOT_FOR_DRIVING = setOf("footway", "path", "steps", "pedestrian", "cycleway")
+    private val NOT_FOR_DRIVING = setOf("footway", "path", "steps", "pedestrian", "cycleway", "bridleway", "corridor", "platform")
 
     private class Edge(val to: Int, val length: Double, val road: Int)
     private val MAJOR = setOf("primary", "secondary", "tertiary")
@@ -29,10 +29,35 @@ object OfflineRouter {
     private class Graph {
         val nodes = ArrayList<LatLon>()
         val index = HashMap<String, Int>()
+        private val coordinateIndex = HashMap<String, Int>()
+        private val verifiedNodeIds = HashMap<Int, Long>()
         val adj = ArrayList<MutableList<Edge>>()
-        fun node(p: LatLon): Int {
-            val k = String.format(Locale.US, "%.6f,%.6f", p.lat, p.lon)
-            return index.getOrPut(k) { nodes.add(p); adj.add(ArrayList()); nodes.size - 1 }
+        fun node(p: LatLon, verifiedOsmNodeId: Long? = null): Int {
+            val coord = String.format(Locale.US, "coord:%.7f,%.7f", p.lat, p.lon)
+            val id = verifiedOsmNodeId?.takeIf { it > 0L }
+            if (id != null) {
+                index["osm:$id"]?.let { return it }
+                // Join an older coordinate-only backup to a verified node only when that
+                // coordinate has not already been assigned a conflicting OSM node ID.
+                val oldCoordinateNode = coordinateIndex[coord]
+                if (oldCoordinateNode != null && oldCoordinateNode !in verifiedNodeIds) {
+                    index["osm:$id"] = oldCoordinateNode
+                    verifiedNodeIds[oldCoordinateNode] = id
+                    return oldCoordinateNode
+                }
+                val created = nodes.size
+                nodes.add(p); adj.add(ArrayList())
+                index["osm:$id"] = created
+                coordinateIndex.putIfAbsent(coord, created)
+                verifiedNodeIds[created] = id
+                return created
+            }
+            coordinateIndex[coord]?.let { return it }
+            val created = nodes.size
+            nodes.add(p); adj.add(ArrayList())
+            coordinateIndex[coord] = created
+            index[coord] = created
+            return created
         }
         fun addEdge(a: Int, b: Int, road: Int, oneway: Boolean) {
             val d = Geo.distance(nodes[a].lat, nodes[a].lon, nodes[b].lat, nodes[b].lon)
@@ -69,13 +94,18 @@ object OfflineRouter {
      * fewest main roads to cross. Alternatives are found by making the roads of earlier routes more costly.
      */
     fun routes(from: LatLon, to: LatLon, mode: TravelMode, max: Int = 3): List<Route> {
-        val roads = roadsFor(from, to).filter { mode == TravelMode.WALKING || it.kind !in NOT_FOR_DRIVING }
+        val roads = roadsFor(from, to).filter { road ->
+            if (mode == TravelMode.DRIVING) road.kind !in NOT_FOR_DRIVING
+            else pedestrianAllowed(road)
+        }
         if (roads.isEmpty()) return emptyList()
         val g = Graph()
         roads.forEachIndexed { ri, r ->
             var prev = -1
-            for (p in r.points) {
-                val n = g.node(LatLon(p[0], p[1]))
+            for (pointIndex in r.points.indices) {
+                val p = r.points[pointIndex]
+                val osmNodeId = r.nodeIds.getOrNull(pointIndex).takeIf { r.nodeIdsVerified }
+                val n = g.node(LatLon(p[0], p[1]), osmNodeId)
                 if (prev >= 0 && prev != n) g.addEdge(prev, n, ri, mode == TravelMode.DRIVING && r.oneway)
                 prev = n
             }
@@ -128,6 +158,8 @@ object OfflineRouter {
         }
     }
 
+    private fun pedestrianAllowed(road: DownloadedRoad): Boolean = isPedestrianAccessAllowed(road)
+
     /** Adds the closest point on any road as a node (splitting that road piece). Returns node and distance. */
     private fun snap(g: Graph, roads: List<DownloadedRoad>, p: LatLon): Pair<Int, Double>? {
         var best: Triple<Int, Int, Double>? = null // road index, segment index, distance
@@ -148,8 +180,14 @@ object OfflineRouter {
         val len2 = dx * dx + dy * dy
         val t = if (len2 <= 0) 0.0 else (((px - ax) * dx + (py - ay) * dy) / len2).coerceIn(0.0, 1.0)
         val proj = LatLon(a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1]))
-        val n = g.node(proj)
-        val na = g.node(LatLon(a[0], a[1])); val nb = g.node(LatLon(b[0], b[1]))
+        val nodeIds = r.nodeIds.takeIf { r.nodeIdsVerified }
+        val endpointTolerance = 1e-10
+        val n = when {
+            t <= endpointTolerance -> g.node(LatLon(a[0], a[1]), nodeIds?.getOrNull(si))
+            t >= 1.0 - endpointTolerance -> g.node(LatLon(b[0], b[1]), nodeIds?.getOrNull(si + 1))
+            else -> g.node(proj)
+        }
+        val na = g.node(LatLon(a[0], a[1]), nodeIds?.getOrNull(si)); val nb = g.node(LatLon(b[0], b[1]), nodeIds?.getOrNull(si + 1))
         if (n != na) g.addEdge(n, na, ri, false)
         if (n != nb) g.addEdge(n, nb, ri, false)
         return n to d
@@ -346,4 +384,15 @@ object OfflineRouter {
         val score = total + 40.0 * turns.size + 80.0 * crossings + 0.35 * minor
         return Route(steps, total, total / speed, "", "Offline", turns = turns.size, crossings = crossings, mainRoad = main, score = score)
     }
+}
+
+internal fun isPedestrianAccessAllowed(road: DownloadedRoad): Boolean {
+    val tags = road.tags
+    val highway = road.kind.ifBlank { tags["highway"].orEmpty() }
+    val foot = tags["foot"]?.lowercase()
+    val access = tags["access"]?.lowercase()
+    val accessOverride = foot in setOf("yes", "designated", "permissive")
+    if (highway in setOf("motorway", "motorway_link", "construction", "proposed", "raceway")) return false
+    if (foot in setOf("no", "private") || (access in setOf("no", "private") && !accessOverride)) return false
+    return true
 }
