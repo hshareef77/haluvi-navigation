@@ -2,7 +2,9 @@ name: Haluvi signed update candidate
 on:
   push:
     branches: [haluvi-updater-integration]
-    paths: ['.github/workflows/haluvi-signed-candidate.yml']
+    paths:
+      - 'app/**'
+      - '.github/workflows/haluvi-signed-candidate.yml'
   workflow_dispatch:
 permissions:
   contents: write
@@ -32,7 +34,7 @@ jobs:
           umask 077
           mkdir -p "$RUNNER_TEMP/android-signing"
           printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/android-signing/release.p12"
-      - name: Build signed APK or AAB
+      - name: Run regression tests and build signed APK or AAB
         env:
           ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/android-signing/release.p12
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -41,9 +43,9 @@ jobs:
           REQUESTED_FORMAT: apk
         run: |
           if [ "$REQUESTED_FORMAT" = 'aab' ]; then
-            gradle --no-daemon :app:bundleRelease
+            gradle --no-daemon :app:testDebugUnitTest :app:bundleRelease
           else
-            gradle --no-daemon :app:assembleRelease
+            gradle --no-daemon :app:testDebugUnitTest :app:assembleRelease
           fi
       - name: Verify candidate APK signatures
         shell: bash

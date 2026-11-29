@@ -71,6 +71,15 @@ object IslandShapeDownloader {
         running = true
         val failed = ArrayList<String>()
         try {
+            // Keep OneMap as a separate official-name/boundary layer. A failed refresh never
+            // replaces the current OSM outlines or user corrections.
+            try {
+                mv.haluvi.navigation.data.OneMapIslandLayer.ensureFresh(g.appContext) { onProgress(it) }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                onProgress("Official OneMap island layer unavailable; keeping existing island data.")
+            }
             val todo = g.islands.atolls.filter { a -> full || a.code !in g.shapes.atollsDone || a.islands.any { !g.shapes.has(it.key) && it.key !in g.shapes.notOnMap } }
             if (todo.isEmpty()) onProgress("Everything is already downloaded.")
             for ((i, atoll) in todo.withIndex()) {

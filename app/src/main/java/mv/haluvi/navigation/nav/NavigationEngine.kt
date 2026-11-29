@@ -109,7 +109,7 @@ class NavigationEngine(
     /** Changes when you choose a route yourself (Route steps), so an older route request does not replace it. */
     private var routeGen = 0
     private val spokenManeuvers = HashSet<String>()
-    private var offRouteCount = 0
+    private val offRouteConfirmation = OffRouteConfirmation()
     private var stepLiveIndex = -1
     private var stepLiveRemaining: Double? = null
     private var stepLiveLat = 0.0
@@ -229,7 +229,7 @@ class NavigationEngine(
         route = null; stepIndex = 0; routeBusy = false
         routeMessage = ""; instructionText = ""; distanceText = ""; directionText = ""; remainingMeters = null; etaSeconds = null
         speedText = ""; altitudeText = ""; gpsText = ""
-        spokenManeuvers.clear(); offRouteCount = 0; lastRouteRequestMs = 0
+        spokenManeuvers.clear(); offRouteConfirmation.reset(); lastRouteRequestMs = 0
         stepLiveIndex = -1; stepLiveRemaining = null; lastRemaining = null
         distHistory.clear(); arrivalCount = 0
         lastDistSpoken = -1; lastDistSpeakMs = 0; lastGpsWaitSpeakMs = 0
@@ -578,7 +578,7 @@ class NavigationEngine(
             val got = r
             if (got != null && got.steps.isNotEmpty()) {
                 val rerouted = route != null || spokenManeuvers.isNotEmpty()
-                route = got; stepIndex = 0; spokenManeuvers.clear(); offRouteCount = 0
+                route = got; stepIndex = 0; spokenManeuvers.clear(); offRouteConfirmation.reset()
                 stepLiveIndex = -1; stepLiveRemaining = null; lastRemaining = null
                 val source = if (got.source == "Offline") "Offline route" else "Google route"
                 routeMessage = "$source: ${Phrases.distance(got.distanceMeters)}, about ${Fmt.duration(got.durationSeconds)}."
@@ -598,7 +598,7 @@ class NavigationEngine(
         routeGen++
         routeBusy = false
         lastRouteRequestMs = now
-        route = r; stepIndex = 0; spokenManeuvers.clear(); offRouteCount = 0
+        route = r; stepIndex = 0; spokenManeuvers.clear(); offRouteConfirmation.reset()
         stepLiveIndex = -1; stepLiveRemaining = null; lastRemaining = null
         routeMessage = "Your chosen route: ${Phrases.distance(r.distanceMeters)}, about ${Fmt.duration(r.durationSeconds)}."
         location.fix?.let { routeTick(it, r, smoothedSpeed, announceFirst = true) }
@@ -759,9 +759,9 @@ class NavigationEngine(
         if (line.size >= 2 && !routeBusy) {
             val off = Geo.distanceToPolyline(f.lat, f.lon, line)
             val limit = max(if (driving) 50.0 else 30.0, f.accuracy * 1.5)
-            offRouteCount = if (off > limit && f.accuracy < 60) offRouteCount + 1 else 0
-            if (offRouteCount >= 3 && now - lastRouteRequestMs >= 15_000) {
-                offRouteCount = 0
+            val persistentlyOffRoute = offRouteConfirmation.observe(f.elapsedMs, f.accuracy, off > limit)
+            if (persistentlyOffRoute && now - lastRouteRequestMs >= 15_000) {
+                offRouteConfirmation.reset()
                 speaker.speak("Off route. Finding a new route.")
                 maybeRequestRoute(f, force = true)
             }

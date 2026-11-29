@@ -5,6 +5,11 @@ on:
     paths:
       - 'app/**'
       - '.github/workflows/validate-haluvi-updater.yml'
+  pull_request:
+    branches: [haluvi-updater-integration]
+    paths:
+      - 'app/**'
+      - '.github/workflows/validate-haluvi-updater.yml'
   workflow_dispatch:
 permissions:
   contents: read
@@ -20,7 +25,8 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.10.2'
-      - run: gradle --no-daemon :app:assembleDebug
+      - name: Run data-preservation and routing tests, then build debug APK
+        run: gradle --no-daemon :app:testDebugUnitTest :app:assembleDebug
       - uses: actions/upload-artifact@v4
         with:
           name: android-apk

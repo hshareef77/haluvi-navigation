@@ -345,8 +345,19 @@ class IslandShapes(private val context: Context, private val islands: IslandRepo
     }
 
     /** The island you are on (inside its outline), or null. */
-    fun islandAt(lat: Double, lon: Double): Island? =
-        nearby(lat, lon, 15_000.0).filter { it.shore == 0.0 && has(it.island.key) }.minByOrNull { it.centre }?.island
+    fun islandAt(lat: Double, lon: Double): Island? {
+        // Official OneMap names and polygons are a separate identification signal. Resolve its
+        // name against the app's current island list, then retain OSM/manual data as fallback.
+        val official = OneMapIslandLayer.officialAt(context, lat, lon)
+        if (official != null) {
+            val officialName = normalizeName(official.name)
+            (islands.allIslands + extras).firstOrNull {
+                normalizeName(it.name) == officialName || normalizeName(it.originalName) == officialName
+            }?.let { return it }
+        }
+        return nearby(lat, lon, 15_000.0).filter { it.shore == 0.0 && has(it.island.key) }
+            .minByOrNull { it.centre }?.island
+    }
 
     /** Search inhabited and other named islands by name (understands Dhivehi spelling differences). */
     fun search(query: String): List<Island> {

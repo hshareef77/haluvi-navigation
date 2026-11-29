@@ -229,7 +229,9 @@ class ExploreEngine(
     /** Matches the position to a downloaded road: close to the line and, when moving, along your direction. */
     private fun snapToRoad(f: Fix, moving: Boolean): Pair<Int, Double>? {
         if (roads.isEmpty()) return null
-        val maxD = maxOf(15.0, f.accuracy)
+        // Poor accuracy widens the search only to a practical ceiling. It must not make a
+        // distant parallel road a more attractive match simply because the error radius grew.
+        val maxD = maxOf(12.0, minOf(35.0, f.accuracy * 1.5))
         var best = -1
         var bestScore = Double.MAX_VALUE
         var bestD = 0.0
@@ -238,19 +240,34 @@ class ExploreEngine(
                 val a = r.points[i]; val b = r.points[i + 1]
                 val d = Geo.distanceToSegment(f.lat, f.lon, a[0], a[1], b[0], b[1])
                 if (d > maxD) continue
-                var score = d
+                var headingDifference = 0.0
                 if (moving && f.bearing != null) {
                     val segB = Geo.bearing(a[0], a[1], b[0], b[1])
                     val diff = Geo.angleBetween(f.bearing, segB)
                     val along = minOf(diff, 180 - diff) // either direction along the road
-                    if (along > 45) continue
-                    score += along * 0.3
+                    if (along > 35 + minOf(f.accuracy, 50.0) * 0.5) continue
+                    headingDifference = along
                 }
-                if (ri == currentRoadIndex) score -= 3 // small preference to stay on the same road
+                val connection = when {
+                    currentRoadIndex !in roads.indices || ri == currentRoadIndex -> 2
+                    else -> roadsConnectionConfidence(roads[currentRoadIndex], r)
+                }
+                val score = gpsRoadMatchScore(d, f.accuracy, headingDifference,
+                    sameRoad = ri == currentRoadIndex, connectionConfidence = connection)
                 if (score < bestScore) { bestScore = score; best = ri; bestD = d }
             }
         }
         return if (best >= 0) best to bestD else null
+    }
+
+    private fun roadsConnectionConfidence(a: DownloadedRoad, b: DownloadedRoad): Int {
+        if (a.nodeIdsVerified && b.nodeIdsVerified) {
+            val nodes = a.nodeIds.toHashSet()
+            return if (b.nodeIds.any(nodes::contains)) 2 else 0
+        }
+        // Coordinate-only map/backup data is weaker evidence; require a shared stored vertex.
+        val points = a.points.mapTo(HashSet()) { "${(it[0] * 1e7).toLong()},${(it[1] * 1e7).toLong()}" }
+        return if (b.points.any { "${(it[0] * 1e7).toLong()},${(it[1] * 1e7).toLong()}" in points }) 1 else 0
     }
 
     private fun checkRoad(f: Fix, moving: Boolean): Boolean {
@@ -439,4 +456,17 @@ class ExploreEngine(
             }
         }
     }
+}
+
+/** Lower score wins; accurate heading and graph continuity help resolve nearby parallel roads. */
+internal fun gpsRoadMatchScore(
+    lateralMeters: Double,
+    accuracyMeters: Double,
+    headingDifferenceDegrees: Double,
+    sameRoad: Boolean,
+    connectionConfidence: Int
+): Double {
+    val headingConfidence = (1.0 - accuracyMeters.coerceAtLeast(0.0) / 50.0).coerceIn(0.0, 1.0)
+    val continuityPenalty = when { sameRoad -> -4.0; connectionConfidence >= 2 -> 0.0; connectionConfidence == 1 -> 5.0; else -> 12.0 }
+    return lateralMeters + headingDifferenceDegrees * 0.5 * headingConfidence + continuityPenalty
 }
