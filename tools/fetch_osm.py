@@ -10,7 +10,6 @@ ASSETS = os.path.join(ROOT, "app", "src", "main", "assets")
 OUT = os.path.join(ASSETS, "osm")
 PBF_URL = "https://download.geofabrik.de/asia/maldives-latest.osm.pbf"
 ROAD_RE = re.compile(r"^(primary|secondary|tertiary|unclassified|residential|living_street|service|pedestrian|footway|path|track|road|steps|cycleway)$")
-KEEP_ROAD_TAGS = {"name", "name:en", "ref", "highway", "oneway"}
 
 
 def is_place(t):
@@ -44,7 +43,11 @@ class Collector(osmium.SimpleHandler):
             lon = (min(p[1] for p in pts) + max(p[1] for p in pts)) / 2
             self.places.append({"lat": round(lat, 7), "lon": round(lon, 7), "tags": t})
         if ROAD_RE.match(t.get("highway", "")):
-            self.roads.append({"tags": {k: v for k, v in t.items() if k in KEEP_ROAD_TAGS},
+            self.roads.append({"id": int(w.id), "nodes": [int(nd.ref) for nd in w.nodes],
+                               "nodeIdsVerified": len(pts) == len(w.nodes),
+                               # Retain every original tag, including pedestrian access,
+                               # surface, crossing and barrier information.
+                               "tags": t,
                                "geometry": [{"lat": round(a, 7), "lon": round(b, 7)} for a, b in pts]})
 
 
