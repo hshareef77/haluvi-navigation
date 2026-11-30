@@ -296,7 +296,11 @@ private fun straightRuns(pts: List<DoubleArray>): List<Triple<DoubleArray, Doubl
 
 /** Where a line through [a] and [b] meets the island coast on both sides, or null without an outline. */
 private fun coastEnds(islandKey: String, a: DoubleArray, b: DoubleArray): Pair<DoubleArray, DoubleArray>? {
-    val ring = AppGraph.shapes.ring(islandKey) ?: return null
+    // The official OneMap outline is much more detailed than the built-in one; use it when downloaded.
+    val official = runCatching {
+        mv.haluvi.navigation.data.OneMapIslandLayer.officialAt(AppGraph.appContext, (a[0] + b[0]) / 2, (a[1] + b[1]) / 2)
+    }.getOrNull()
+    val ring = official?.rings?.maxByOrNull { it.size } ?: AppGraph.shapes.ring(islandKey) ?: return null
     if (ring.size < 3) return null
     val lat0 = (a[0] + b[0]) / 2; val lon0 = (a[1] + b[1]) / 2
     val k = Math.cos(Math.toRadians(lat0))

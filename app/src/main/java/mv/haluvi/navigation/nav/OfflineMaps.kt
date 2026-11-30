@@ -150,7 +150,9 @@ object OfflineMaps {
                 val roadsBy = HashMap<String, MutableList<DownloadedRoad>>()
                 for (r in roadList) {
                     val mid = r.points[r.points.size / 2]
-                    val isl = islandFor(group, mid[0], mid[1]) ?: islandFor(group, r.points[0][0], r.points[0][1]) ?: continue
+                    // A bridge's middle is over the sea: then the island at either end keeps it.
+                    val isl = islandFor(group, mid[0], mid[1]) ?: islandFor(group, r.points[0][0], r.points[0][1])
+                        ?: islandFor(group, r.points.last()[0], r.points.last()[1]) ?: continue
                     roadsBy.getOrPut(isl.key) { ArrayList() }.add(r)
                 }
                 // 4. Add new source records while leaving all existing places and roads in place.

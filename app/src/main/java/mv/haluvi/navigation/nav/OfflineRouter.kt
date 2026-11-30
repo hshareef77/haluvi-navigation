@@ -74,10 +74,34 @@ object OfflineRouter {
             (g.shapes.islandAt(p.lat, p.lon) ?: g.islands.nearest(p.lat, p.lon)?.takeIf { it.distance <= 3000 }?.island)?.let { isl ->
                 keys.add(isl.key)
                 // Joined islands share one outline: include all of them.
-                g.shapes.ringId(isl.key)?.let { rid -> g.islands.allIslands.filter { g.shapes.ringId(it.key) == rid }.forEach { keys.add(it.key) } }
+                g.shapes.ringId(isl.key)?.let { rid -> (g.islands.allIslands + g.shapes.extras).filter { g.shapes.ringId(it.key) == rid }.forEach { keys.add(it.key) } }
             }
         }
-        return keys.flatMap { g.store.loadRoads(it) }
+        val roads = keys.flatMap { g.store.loadRoads(it) }.toMutableList()
+        // Islands joined by a bridge or causeway (Male' - Hulhule' - Hulhumale', Addu link road ...) are one road
+        // network: add nearby islands whose roads share a point with the roads loaded so far.
+        val candidates = (g.islands.allIslands + g.shapes.extras).filter { isl ->
+            isl.key !in keys && listOf(from, to).any { Geo.distance(it.lat, it.lon, isl.lat, isl.lon) <= 15_000 }
+        }.sortedBy { minOf(Geo.distance(from.lat, from.lon, it.lat, it.lon), Geo.distance(to.lat, to.lon, it.lat, it.lon)) }.take(25)
+        fun key(p: DoubleArray) = String.format(Locale.US, "%.6f,%.6f", p[0], p[1])
+        val nodes = HashSet<String>()
+        roads.forEach { r -> r.points.forEach { nodes.add(key(it)) } }
+        val loaded = HashMap<String, List<DownloadedRoad>>()
+        var grew = true
+        var rounds = 0
+        while (grew && rounds < 6) {
+            grew = false; rounds++
+            for (isl in candidates) {
+                if (isl.key in keys) continue
+                val rs = loaded.getOrPut(isl.key) { g.store.loadRoads(isl.key) }
+                if (rs.isEmpty()) continue
+                if (rs.any { r -> r.points.any { key(it) in nodes } }) {
+                    keys.add(isl.key); roads.addAll(rs); grew = true
+                    rs.forEach { r -> r.points.forEach { nodes.add(key(it)) } }
+                }
+            }
+        }
+        return roads
     }
 
     /** True when roads are downloaded for the island at this point. */

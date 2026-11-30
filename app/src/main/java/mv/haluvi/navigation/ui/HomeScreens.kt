@@ -147,7 +147,10 @@ class NavigationScreen : Screen() {
             "Where am I" to { whereAmI(host) },
             "Explore: ${if (g.explore.active) "On" else "Off"}" to {
                 if (!host.hasLocationPermission()) host.requestPermissionsIfNeeded()
-                else { g.explore.toggle(); host.say(if (g.explore.active) "Explore on" else "Explore off"); rebuild() }
+                else {
+                    g.explore.toggle(); g.exploreByTrip = g.explore.active
+                    host.say(if (g.explore.active) "Explore on" else "Explore off"); rebuild()
+                }
             },
             "Stop" to { nav.stop(); rebuild() }
         )

@@ -433,6 +433,20 @@ class NavigationEngine(
         val f = location.fix ?: return "Waiting for GPS."
         val b = Geo.bearing(f.lat, f.lon, t.lat, t.lon)
         val d = Geo.distance(f.lat, f.lon, t.lat, t.lon)
+        // Moving in a boat, plane or car: the direction from the way you travel (GPS), which a compass inside a
+        // metal plane or car cannot give reliably.
+        val travel = f.bearing
+        if (travel != null && (f.speedMps ?: 0.0) >= 4.0) {
+            val rel = -Geo.headingDifference(travel, b) // positive = right
+            val side = when {
+                kotlin.math.abs(rel) <= 20 -> "ahead"
+                kotlin.math.abs(rel) >= 160 -> "behind"
+                rel > 0 -> if (rel < 70) "ahead on your right" else if (rel <= 110) "on your right" else "behind on your right"
+                else -> if (rel > -70) "ahead on your left" else if (rel >= -110) "on your left" else "behind on your left"
+            }
+            return "${t.name}: $side, ${Phrases.where(travel, b).removePrefix("at ")} from the way you travel, ${Phrases.distance(d)}." +
+                if (t.kind == NavKind.ISLAND) " Pointing the phone works too, but is only approximate inside a plane." else ""
+        }
         val base = "${t.name}: ${Phrases.where(compass.heading, b).removePrefix("at ")}, ${Phrases.distance(d)} in a straight line."
         // With a road route the vibration points along the route, so the pointing hint is only given without one.
         return if (route == null || t.kind == NavKind.ISLAND) "$base Point the phone; it vibrates when it points at it." else base
@@ -795,7 +809,8 @@ class NavigationEngine(
         lastPointProcessMs = now
         val f = location.fix ?: return
         // In a moving car or boat the phone is not being pointed; pointing vibration would mislead.
-        if ((f.speedMps ?: 0.0) > 3.0) { if (pointing) { pointing = false; haptics.stopFocus() }; return }
+        // Island trips (boat, plane): pointing works at any speed. Place trips: not in a moving car.
+        if (t.kind != NavKind.ISLAND && (f.speedMps ?: 0.0) > 3.0) { if (pointing) { pointing = false; haptics.stopFocus() }; return }
         // Only while Haluvi is on screen: never vibrate from the background or a locked phone in a pocket.
         if (!mv.haluvi.navigation.AppGraph.uiVisible) { if (pointing) { pointing = false; haptics.stopFocus() }; return }
         val bearing = aimBearing(f, t)

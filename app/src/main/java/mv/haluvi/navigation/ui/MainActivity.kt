@@ -76,6 +76,8 @@ class MainActivity : Activity() {
             installBuiltinMapsIfNew()
         }
         if (AppGraph.settings.islandAlertsOn) mv.haluvi.navigation.nav.NavigationService.ensureRunning(this)
+        // Official OneMap island outlines: downloaded by themselves in the background when online (every 3 months).
+        scope.launch(Dispatchers.IO) { runCatching { mv.haluvi.navigation.data.OneMapIslandLayer.ensureFresh(applicationContext) } }
         // Keep saved Google places within Google's terms (positions refreshed from place IDs).
         if (AppGraph.settings.googleReady) scope.launch { runCatching { mv.haluvi.navigation.nav.GooglePlaceRefresh.run() } }
     }

@@ -194,11 +194,13 @@ class ExploreEngine(
     private fun say(text: String, force: Boolean = false): Boolean {
         if (!force) {
             if (nav.imminentManeuver()) return false
+            if (mv.haluvi.navigation.AppGraph.routeTrip.quietForExplore()) return false
             if (now - lastSpeakMs < 3000) return false
         }
         lastSpeakMs = now
         lastSpoken = text
-        speaker.speak(text, flush = force)
+        // Never cut off a navigation or ride announcement.
+        speaker.speak(text, flush = false)
         return true
     }
 
@@ -271,6 +273,7 @@ class ExploreEngine(
     }
 
     private fun checkRoad(f: Fix, moving: Boolean): Boolean {
+        roadSuffix = ""
         // 1) Active Google route knows the road.
         val routeRoad = nav.currentRouteRoadName()
         if (routeRoad.isNotBlank()) return acceptRoad(routeRoad, moving, strong = true)
@@ -280,6 +283,7 @@ class ExploreEngine(
         if (snap != null) {
             currentRoadIndex = snap.first
             val name = roads[snap.first].name.ifBlank { "an unnamed road" }
+            roadSuffix = onewayText(roads[snap.first], f)
             return acceptRoad(name, moving, strong = snap.second <= 8 && moving)
         }
         if (roads.isNotEmpty()) currentRoadIndex = -1
@@ -314,7 +318,7 @@ class ExploreEngine(
         if (confirmedRoad.equals(road, true)) return false
         confirmedRoad = road
         if (!moving && lastSpoken.isNotEmpty()) return false
-        return say("On $road.")
+        return say("On $road$roadSuffix.")
     }
 
     /** The way you walk along your road: the road's direction nearest to your movement. */
@@ -328,6 +332,23 @@ class ExploreEngine(
      * Intersections on your road, said once about 25 m before (driving 80 m), with which way the roads go:
      * "Crossing with Sosun Magu, 25 meters." / "Road on your left, Sosun Magu, 25 meters." / "Road on your right, 25 meters."
      */
+    private var roadSuffix = ""
+
+    /** For a one-way road: which way its traffic goes compared with you. "" for two-way roads. */
+    private fun onewayText(r: DownloadedRoad, f: Fix): String {
+        val heading = f.bearing ?: return ""
+        if (!r.oneway || r.points.size < 2) return ""
+        var bi = 0; var bd = Double.MAX_VALUE
+        for (i in 0 until r.points.size - 1) {
+            val a = r.points[i]; val b = r.points[i + 1]
+            val d = Geo.distanceToSegment(f.lat, f.lon, a[0], a[1], b[0], b[1])
+            if (d < bd) { bd = d; bi = i }
+        }
+        val a = r.points[bi]; val b = r.points[bi + 1]
+        val traffic = Geo.bearing(a[0], a[1], b[0], b[1]) // map order is the traffic direction of a one-way road
+        return if (Geo.angleBetween(heading, traffic) <= 90) ", one-way, traffic going your way" else ", one-way, traffic coming towards you"
+    }
+
     private fun checkJunction(f: Fix): Boolean {
         val ri = currentRoadIndex
         val heading = roadHeading(f) ?: return false
@@ -348,6 +369,7 @@ class ExploreEngine(
         // Which way each other road leaves the intersection, seen from your direction.
         val left = LinkedHashSet<String>(); val right = LinkedHashSet<String>()
         var anyLeft = false; var anyRight = false
+        var trafficFrom: String? = null
         for (oi in j.roadIdx) {
             if (oi == ri) continue
             val r = roads[oi]
@@ -357,6 +379,12 @@ class ExploreEngine(
                 val p = r.points.getOrNull(n) ?: continue
                 val rel = -Geo.headingDifference(heading, Geo.bearing(j.lat, j.lon, p[0], p[1])) // positive = right
                 val name = r.name.takeIf { it.isNotBlank() && !it.equals(confirmedRoad, true) }
+                // A one-way road you will cross: traffic moves along the map order, so it comes from the other side.
+                if (r.oneway && trafficFrom == null) {
+                    val move = if (n == idx + 1) Geo.bearing(j.lat, j.lon, p[0], p[1]) else Geo.bearing(p[0], p[1], j.lat, j.lon)
+                    val mrel = -Geo.headingDifference(heading, move)
+                    if (mrel in 30.0..150.0) trafficFrom = "left" else if (mrel in -150.0..-30.0) trafficFrom = "right"
+                }
                 if (rel in 30.0..150.0) { anyRight = true; name?.let { right.add(it) } }
                 else if (rel in -150.0..-30.0) { anyLeft = true; name?.let { left.add(it) } }
             }
@@ -370,7 +398,8 @@ class ExploreEngine(
             anyRight -> "Road on your right" + (right.firstOrNull()?.let { ", $it" } ?: "") + ", $dist."
             else -> return false // the road only continues (a bend), nothing to say
         }
-        if (say(text)) { spokenJunctions[j.key] = now; return true }
+        val full = trafficFrom?.let { text.removeSuffix(".") + ", one-way, traffic from your $it." } ?: text
+        if (say(full)) { spokenJunctions[j.key] = now; return true }
         return false
     }
 
