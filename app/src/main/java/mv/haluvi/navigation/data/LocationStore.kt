@@ -197,6 +197,29 @@ class LocationStore(private val context: Context, private val islands: IslandRep
             // without an island get one here.
             for (i in 0 until arr.length()) SavedLocation.fromJson(arr.getJSONObject(i))?.let { if (it.islandKey.isBlank()) ensureIsland(it); _items.add(it) }
         }
+        // Maps installed before and after 3.22 could hold the same map place twice: keep one.
+        if (dedupeMapPlacesLocked() > 0) runCatching { save() }
+    }
+
+    /** Removes map places (OpenStreetMap) that are the same name at the same spot. Returns how many. */
+    @Synchronized
+    fun dedupeMapPlaces(): Int = dedupeMapPlacesLocked()
+
+    private fun dedupeMapPlacesLocked(): Int {
+        val keep = HashMap<String, SavedLocation>()
+        val drop = HashSet<SavedLocation>()
+        for (p in _items) {
+            if (p.source != SavedLocation.SOURCE_OSM_MAP) continue
+            val k = p.name.lowercase() + String.format(java.util.Locale.US, "@%.5f,%.5f", p.lat, p.lon)
+            val other = keep[k]
+            if (other == null) { keep[k] = p; continue }
+            // Keep the one with the stable OpenStreetMap id.
+            if (p.id.startsWith("osm:") && !other.id.startsWith("osm:")) { drop.add(other); keep[k] = p } else drop.add(p)
+        }
+        if (drop.isEmpty()) return 0
+        _items.removeAll(drop)
+        countsCache = null
+        return drop.size
     }
 
     @Volatile private var countsCache: Map<String, Int>? = null
@@ -344,7 +367,7 @@ class LocationStore(private val context: Context, private val islands: IslandRep
         val existing = existingJson?.let { arr ->
             (0 until arr.length()).mapNotNull { DownloadedRoad.fromJson(arr.optJSONObject(it) ?: return@mapNotNull null) }
         }.orEmpty()
-        saveRoads(islandKey, mergeDownloadedRoads(existing, incoming))
+        saveRoads(islandKey, dedupeRoads(mergeDownloadedRoads(existing, incoming)))
     }
 
     /** Keys of islands with downloaded roads. */
@@ -368,7 +391,7 @@ class LocationStore(private val context: Context, private val islands: IslandRep
         if (!f.exists()) return emptyList()
         return runCatching {
             val arr = JSONArray(f.readText())
-            (0 until arr.length()).mapNotNull { i -> DownloadedRoad.fromJson(arr.getJSONObject(i)) }
+            dedupeRoads((0 until arr.length()).mapNotNull { i -> DownloadedRoad.fromJson(arr.getJSONObject(i)) })
         }.getOrDefault(emptyList()).let { roadNames.apply(islandKey, it) }
     }
 
@@ -481,4 +504,29 @@ private fun sameGeometry(a: List<DoubleArray>, b: List<DoubleArray>): Boolean {
         (it[0] * 1e7).toLong().toString() + "," + (it[1] * 1e7).toLong().toString()
     }
     return encode(a) == encode(b) || encode(a) == encode(b.asReversed())
+}
+
+
+/**
+ * The same road twice (an older copy without its OpenStreetMap id and a newer one with it, from installs before and
+ * after 3.22): keep one. Two copies made every point of a road look like an intersection.
+ */
+internal fun dedupeRoads(list: List<DownloadedRoad>): List<DownloadedRoad> {
+    fun key(r: DownloadedRoad): String {
+        val f = r.points.joinToString(";") { String.format(java.util.Locale.US, "%.5f,%.5f", it[0], it[1]) }
+        val b = r.points.asReversed().joinToString(";") { String.format(java.util.Locale.US, "%.5f,%.5f", it[0], it[1]) }
+        return if (f < b) f else b
+    }
+    val best = LinkedHashMap<String, DownloadedRoad>()
+    for (r in list) {
+        val k = key(r)
+        val old = best[k]
+        best[k] = when {
+            old == null -> r
+            // Prefer the copy with the OpenStreetMap id; keep the user's flags from either copy.
+            r.osmWayId > 0L && old.osmWayId <= 0L -> r.copy(userNamed = r.userNamed || old.userNamed, recorded = r.recorded || old.recorded)
+            else -> old.copy(userNamed = old.userNamed || r.userNamed, recorded = old.recorded || r.recorded)
+        }
+    }
+    return if (best.size == list.size) list else best.values.toList()
 }

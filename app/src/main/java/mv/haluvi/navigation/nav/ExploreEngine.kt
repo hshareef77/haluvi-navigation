@@ -349,6 +349,21 @@ class ExploreEngine(
         return if (Geo.angleBetween(heading, traffic) <= 90) ", one-way, traffic going your way" else ", one-way, traffic coming towards you"
     }
 
+    private fun hasSideRoad(j: Junction, ri: Int, heading: Double): Boolean {
+        for (oi in j.roadIdx) {
+            if (oi == ri) continue
+            val r = roads[oi]
+            val idx = r.points.indexOfFirst { String.format(Locale.US, "%.6f,%.6f", it[0], it[1]) == j.key }
+            if (idx < 0) continue
+            for (n in listOf(idx - 1, idx + 1)) {
+                val p = r.points.getOrNull(n) ?: continue
+                val rel = kotlin.math.abs(Geo.headingDifference(heading, Geo.bearing(j.lat, j.lon, p[0], p[1])))
+                if (rel in 30.0..150.0) return true
+            }
+        }
+        return false
+    }
+
     private fun checkJunction(f: Fix): Boolean {
         val ri = currentRoadIndex
         val heading = roadHeading(f) ?: return false
@@ -362,7 +377,8 @@ class ExploreEngine(
             val d = Geo.distance(f.lat, f.lon, j.lat, j.lon)
             if (d < 6 || d > maxD) continue
             if (Geo.angleBetween(heading, Geo.bearing(f.lat, f.lon, j.lat, j.lon)) > 35) continue
-            if (d < bestD) { bestD = d; best = j }
+            // Only real intersections: another road leaves to the left or right (not just a point on a bend).
+            if (d < bestD && hasSideRoad(j, ri, heading)) { bestD = d; best = j }
         }
         val j = best ?: return false
         if ((spokenJunctions[j.key] ?: 0L) > now - 180_000) return false
@@ -434,7 +450,7 @@ class ExploreEngine(
         val heading = roadHeading(f) ?: return false
         val driving = settings.travelMode == TravelMode.DRIVING || (f.speedMps ?: 0.0) >= 3.5
         val maxSide = if (driving) 40.0 else 20.0
-        val ahead = if (driving) 25.0 else 8.0
+        val ahead = if (driving) 25.0 else 12.0
         val dest = nav.target
         val candidates = ArrayList<Triple<PlaceCandidate, Double, String>>()
         fun consider(p: PlaceCandidate) {

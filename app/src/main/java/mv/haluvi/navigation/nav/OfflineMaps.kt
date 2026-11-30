@@ -171,6 +171,7 @@ object OfflineMaps {
                         )
                         places += added; roads += rl.size; done++
                     }
+                    g.store.dedupeMapPlaces()
                     g.store.save()
                     saveStatuses()
                 }
