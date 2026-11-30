@@ -382,8 +382,19 @@ class IslandShapes(private val context: Context, private val islands: IslandRepo
          * Normalizes Dhivehi island-name spellings so variants match:
          * Dhidhoo / Dhidhdhoo, Kurinbee / Kurinbi, Kimbidhoo / Kinbidhoo, Hon'daidhoo, Male' / Malé.
          */
+        private val NON_LETTERS = Regex("[^a-z]")
+        private val normCache = java.util.concurrent.ConcurrentHashMap<String, String>()
+
         fun normalizeName(name: String): String {
-            var s = java.text.Normalizer.normalize(name.lowercase(), java.text.Normalizer.Form.NFD).replace(Regex("[^a-z]"), "")
+            normCache[name]?.let { return it }
+            val r = normalizeNow(name)
+            if (normCache.size > 60_000) normCache.clear()
+            normCache[name] = r
+            return r
+        }
+
+        private fun normalizeNow(name: String): String {
+            var s = java.text.Normalizer.normalize(name.lowercase(), java.text.Normalizer.Form.NFD).replace(NON_LETTERS, "")
             s = s.replace("ee", "i").replace("mb", "nb").replace("aa", "a").replace("oa", "o").replace("h", "")
             val sb = StringBuilder()
             for (ch in s) if (sb.isEmpty() || sb.last() != ch) sb.append(ch)

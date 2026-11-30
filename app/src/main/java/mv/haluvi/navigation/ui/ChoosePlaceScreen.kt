@@ -104,7 +104,12 @@ class ChoosePlaceScreen(
             edit.addTextChangedListener(object : TextWatcher {
                 override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
                 override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-                override fun afterTextChanged(s: Editable?) { query = s?.toString()?.trim().orEmpty(); limit = 40; fill() }
+                // Waits until you pause typing (0.35 s), then filters in the background: typing stays fast.
+                override fun afterTextChanged(s: Editable?) {
+                    query = s?.toString()?.trim().orEmpty(); limit = 40
+                    typingHandler.removeCallbacks(typingFill)
+                    typingHandler.postDelayed(typingFill, 350)
+                }
             })
         }
         ui.row(
@@ -118,6 +123,10 @@ class ChoosePlaceScreen(
         ui.button("Back") { host.back() }
         return scroll
     }
+
+    private val typingHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val typingFill = Runnable { if (host.currentScreen() === this) fill() }
+    private var fillJob: kotlinx.coroutines.Job? = null
 
     private fun go() {
         if (source == Source.PHONE) { limit = 40; fill(); host.say(status?.text?.toString().orEmpty()) } else searchOnline()
@@ -134,10 +143,10 @@ class ChoosePlaceScreen(
 
     private fun fill() {
         val box = listBox ?: return
-        box.removeAllViews()
-        val ui = UiBuilder(host, box)
         val g = AppGraph
         if (source != Source.PHONE) {
+            box.removeAllViews()
+            val ui = UiBuilder(host, box)
             status?.text = when {
                 searching -> "Searching for $query."
                 online.isEmpty() -> "Type a name and press Search."
@@ -156,6 +165,29 @@ class ChoosePlaceScreen(
             }
             return
         }
+        // Everything below is worked out in the background, then shown (the screen never freezes while typing).
+        fillJob?.cancel()
+        val token = Any()
+        fillToken = token
+        fillJob = host.scope.launch {
+            val result = withContext(Dispatchers.Default) { runCatching { computeRows() }.getOrNull() }
+            if (result == null || fillToken !== token || host.currentScreen() !== this@ChoosePlaceScreen) return@launch
+            render(result)
+        }
+    }
+
+    private var fillToken: Any? = null
+
+    private class Rows(
+        val rows: List<Triple<SavedLocation, Double?, Double?>>,
+        val labels: Map<String, String>,
+        val sides: Map<String, String>,
+        val roadHits: List<mv.haluvi.navigation.nav.RoadInfo.RoadHit>,
+        val hasFix: Boolean
+    )
+
+    private fun computeRows(): Rows {
+        val g = AppGraph
         val f = g.location.fix
         val cat = category ?: "all"
         val R = mv.haluvi.navigation.nav.RoadInfo
@@ -179,6 +211,17 @@ class ChoosePlaceScreen(
         // Roads whose name matches what you typed.
         val roadHits = if (road == null && query.length >= 3 && category == null && origin == null)
             R.search(query, f?.lat, f?.lon, island?.key) else emptyList()
+        val labels = rows.take(limit).associate { (loc, d, b) -> loc.id to place(loc, d, b) }
+        return Rows(rows, labels, sides, roadHits, f != null)
+    }
+
+    private fun render(res: Rows) {
+        val box = listBox ?: return
+        box.removeAllViews()
+        val ui = UiBuilder(host, box)
+        val g = AppGraph
+        val f = g.location.fix
+        val rows = res.rows; val sides = res.sides; val roadHits = res.roadHits
         if (roadHits.isNotEmpty()) {
             ui.heading("Roads")
             roadHits.forEach { h ->
@@ -195,11 +238,11 @@ class ChoosePlaceScreen(
             ui.heading("Places")
         }
         status?.text = (if (rows.isEmpty()) "No places found." else if (road != null) "${rows.size} places on ${road.name}, in order from the nearest point." else "${rows.size} places, nearest first.") +
-            (if (f == null) " Waiting for GPS." else "") +
+            (if (!res.hasFix) " Waiting for GPS." else "") +
             (if (rows.isEmpty() && g.store.items.isEmpty()) " Install the built-in map in Settings, Manage islands and places." else "")
         rows.take(limit).forEach { (loc, d, b) ->
             val pick = onPick
-            val text = place(loc, d, b) + (sides[loc.id]?.let { ", $it" } ?: "")
+            val text = (res.labels[loc.id] ?: place(loc, d, b)) + (sides[loc.id]?.let { ", $it" } ?: "")
             if (pick != null) ui.button(text, onLong = { host.show { PlaceScreen(loc.id) } }, longLabel = "Place options") { pick(loc) }
             else ui.button(text) { host.show { PlaceScreen(loc.id) } }
         }
@@ -240,5 +283,9 @@ class ChoosePlaceScreen(
         }
     }
 
-    override fun onDispose() { if (searching) { job?.cancel(); searching = false } }
+    override fun onDispose() {
+        typingHandler.removeCallbacks(typingFill)
+        fillJob?.cancel(); fillToken = null
+        if (searching) { job?.cancel(); searching = false }
+    }
 }
