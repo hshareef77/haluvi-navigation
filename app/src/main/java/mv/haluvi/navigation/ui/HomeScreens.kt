@@ -370,7 +370,9 @@ class ExplorePlacesScreen : Screen() {
         item("My own places", { s.exploreMine }) { s.exploreMine = it }
         item("Food: cafes and restaurants", { s.exploreFood }) { s.exploreFood = it }
         item("Shops", { s.exploreShops }) { s.exploreShops = it }
-        item("Houses and other places", { s.exploreOther }) { s.exploreOther = it }
+        item("Hotels and guest houses", { s.exploreHotels }) { s.exploreHotels = it }
+        item("Other places: offices, parks, sports and more", { s.exploreOther }) { s.exploreOther = it }
+        item("Houses: house names like Moonimaage or Daisy Villa", { s.exploreHouses }) { s.exploreHouses = it }
         ui.button("Back") { host.back() }
         return scroll
     }

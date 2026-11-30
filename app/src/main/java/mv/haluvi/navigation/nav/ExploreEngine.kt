@@ -106,7 +106,7 @@ class ExploreEngine(
         override fun run() {
             if (!active) return
             runCatching { step() }
-            main.postDelayed(this, 2000)
+            main.postDelayed(this, 1500)
         }
     }
 
@@ -195,7 +195,7 @@ class ExploreEngine(
         if (!force) {
             if (nav.imminentManeuver()) return false
             if (mv.haluvi.navigation.AppGraph.routeTrip.quietForExplore()) return false
-            if (now - lastSpeakMs < 3000) return false
+            if (now - lastSpeakMs < 1800) return false
         }
         lastSpeakMs = now
         lastSpoken = text
@@ -438,9 +438,14 @@ class ExploreEngine(
         return when (p.categoryId) {
             "food" -> settings.exploreFood
             "shop" -> settings.exploreShops
-            else -> settings.exploreOther
+            "hotel" -> settings.exploreHotels
+            else -> if (looksLikeHouse(p.name)) settings.exploreHouses else settings.exploreOther
         }
     }
+
+    /** Maldivian house names: "...ge" (Moonimaage), villas, manzils, houses. */
+    private val houseName = Regex("(?i)(ge|villa|manzil|house|hiyaa?)$")
+    private fun looksLikeHouse(name: String): Boolean = houseName.containsMatchIn(name.trim())
 
     /**
      * Places are said when you pass them: beside you now (not ahead), with the side from the road direction.
