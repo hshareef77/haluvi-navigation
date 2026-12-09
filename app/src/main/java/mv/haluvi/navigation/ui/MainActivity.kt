@@ -76,8 +76,6 @@ class MainActivity : Activity() {
             installBuiltinMapsIfNew()
         }
         if (AppGraph.settings.islandAlertsOn) mv.haluvi.navigation.nav.NavigationService.ensureRunning(this)
-        // Official OneMap island outlines: downloaded by themselves in the background when online (every 3 months).
-        scope.launch(Dispatchers.IO) { runCatching { mv.haluvi.navigation.data.OneMapIslandLayer.ensureFresh(applicationContext) } }
         // Keep saved Google places within Google's terms (positions refreshed from place IDs).
         if (AppGraph.settings.googleReady) scope.launch { runCatching { mv.haluvi.navigation.nav.GooglePlaceRefresh.run() } }
     }
@@ -90,6 +88,16 @@ class MainActivity : Activity() {
         AppGraph.uiVisible = true
         AppGraph.location.setInterval(1000L)
         AppGraph.location.acquire()
+        // Refresh the separate official island layer on a validated Wi-Fi connection by default.
+        // A user can opt in to mobile data in Navigation settings. Existing OSM and saved data are untouched.
+        if (mv.haluvi.navigation.data.GeoDataAutoUpdate.canUseNetwork(
+                applicationContext, AppGraph.settings.geoDataMobileDownloads
+            )) {
+            scope.launch(Dispatchers.IO) {
+                runCatching { mv.haluvi.navigation.data.OneMapIslandLayer.ensureFresh(applicationContext) }
+                runCatching { mv.haluvi.navigation.data.OneMapMarineLayer.ensureFresh(applicationContext) }
+            }
+        }
         AppGraph.compass.acquire()
         main.post(second)
         updateKeepScreenOn()

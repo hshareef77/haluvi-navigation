@@ -59,6 +59,9 @@ jobs:
         if: ${{ inputs.format != 'buscheck' }}
         with:
           gradle-version: '8.10.2'
+      - name: Run unit tests before signing
+        if: ${{ inputs.format != 'buscheck' }}
+        run: gradle --no-daemon :app:testDebugUnitTest
       - name: Reserve permanent Android version code
         if: ${{ inputs.format != 'buscheck' }}
         id: version
