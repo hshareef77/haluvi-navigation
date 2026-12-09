@@ -4,6 +4,7 @@ import android.content.Context
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import mv.haluvi.navigation.core.LatLon
 import kotlinx.coroutines.withContext
 import mv.haluvi.navigation.net.Http
 import org.json.JSONArray
