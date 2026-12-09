@@ -21,6 +21,13 @@ class SeaFeatureWatcher(
     private class Visit(var lastDistance: Double = Double.MAX_VALUE, var announced: Boolean = false)
     private val visits = HashMap<String, Visit>()
     private var lastAnnouncementAt = 0L
+    private var hasAtollFix = false
+    private var currentAtoll: mv.haluvi.navigation.data.AdministrativeAtollLayer.Boundary? = null
+    private var pendingAtoll: mv.haluvi.navigation.data.AdministrativeAtollLayer.Boundary? = null
+    private var pendingAtollSince = 0L
+    private var pendingAtollCount = 0
+    private var pendingAtollStart: Fix? = null
+
     private val listener: (Fix) -> Unit = { fix -> runCatching { onFix(fix) } }
 
     init { location.addListener(listener) }
@@ -30,6 +37,7 @@ class SeaFeatureWatcher(
             visits.clear()
             return
         }
+        updateAdministrativeAtoll(fix)
         if (fix.ageMs > 7_000 || fix.accuracy > 35 || fix.speedMps.orZero() < 1.5 || fix.bearing == null) return
         val nearby = OneMapMarineLayer.nearby(context, fix.lat, fix.lon, 1_200.0)
         val keep = nearby.mapTo(hashSetOf()) { it.first.sourceId }
@@ -54,6 +62,37 @@ class SeaFeatureWatcher(
             lastAnnouncementAt = SystemClock.elapsedRealtime()
             return
         }
+    }
+
+    /** Reports stabilized administrative boundary transitions only; it does not infer natural atolls. */
+    private fun updateAdministrativeAtoll(fix: Fix) {
+        if (fix.ageMs > 7_000 || fix.accuracy > 35 || fix.speedMps.orZero() < 1.5) return
+        val layer = mv.haluvi.navigation.data.AdministrativeAtollLayer
+        if (runCatching { layer.status(context).count }.getOrDefault(0) != 21) return
+        val candidate = runCatching { layer.atollAt(context, fix.lat, fix.lon) }.getOrNull()
+        if (!hasAtollFix) { currentAtoll = candidate; hasAtollFix = true; return }
+        if (candidate?.sourceId == currentAtoll?.sourceId) {
+            pendingAtoll = null; pendingAtollCount = 0; pendingAtollStart = null
+            return
+        }
+        if (candidate?.sourceId != pendingAtoll?.sourceId) {
+            pendingAtoll = candidate; pendingAtollCount = 1; pendingAtollSince = SystemClock.elapsedRealtime(); pendingAtollStart = fix
+            return
+        }
+        pendingAtollCount++
+        val start = pendingAtollStart ?: fix
+        val moved = Geo.distance(start.lat, start.lon, fix.lat, fix.lon)
+        if (pendingAtollCount < 3 || SystemClock.elapsedRealtime() - pendingAtollSince < 8_000 || moved < 100.0) return
+        val previous = currentAtoll
+        currentAtoll = candidate
+        pendingAtoll = null; pendingAtollCount = 0; pendingAtollStart = null
+        val message = when {
+            candidate != null -> "Entering ${candidate.name} administrative atoll."
+            previous != null -> "Leaving ${previous.name} administrative atoll."
+            else -> return
+        }
+        lastAnnouncementAt = SystemClock.elapsedRealtime()
+        speaker.speak(message, flush = false)
     }
 
     private fun Double?.orZero(): Double = this ?: 0.0
