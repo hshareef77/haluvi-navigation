@@ -1,9 +1,5 @@
 name: Signed Android Release
 on:
-  # One explicitly requested release; ordinary builds remain manual.
-  push:
-    branches: [codex/rtl-live-buses-20261209]
-    paths: ['.github/release-requests/rtl-live-buses-20261209']
   workflow_dispatch:
     inputs:
       format:
