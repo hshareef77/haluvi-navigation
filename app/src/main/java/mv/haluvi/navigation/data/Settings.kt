@@ -20,6 +20,8 @@ class Settings(context: Context) {
 
     // Voice and vibration
     var voiceOn by bool("voiceOn", true)
+    /** False matches accessibility volume; true uses music volume. */
+    var voiceFeedbackMusicVolume by bool("voiceFeedbackMusicVolume", false)
     var speechRate by float("speechRate", 1.0f)
     var vibrationOn by bool("vibrationOn", true)
     var focusVibration by string("focusVibration", VibrationPatterns.CONTINUOUS)
