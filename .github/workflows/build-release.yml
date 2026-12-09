@@ -4,6 +4,7 @@ on:
     branches: [main]
     paths:
       - 'app/src/**'
+      - 'app/build.gradle.kts'
       - '.github/workflows/build-release.yml'
   workflow_dispatch:
     inputs:
