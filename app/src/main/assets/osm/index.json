@@ -1,5 +1,5 @@
 {
- "date": "2026-11-30",
+ "date": "2026-12-09",
  "source": "Geofabrik Maldives extract",
  "atolls": {
   "HA": {
@@ -13,11 +13,11 @@
     "crossing": 0
    },
    "bytes": 60807,
-   "sha256": "1a72431b9e71172c25e4948ef0bb04a718e6d71a4761718121996e421ad502ac"
+   "sha256": "090ab8defe4c4a6c5b30df52611a42e80a2b92ec7ca5277b19d97ec1587399d8"
   },
   "HDh": {
-   "places": 264,
-   "roads": 1241,
+   "places": 266,
+   "roads": 1236,
    "crossings": 3,
    "crossingTypes": {
     "marked": 0,
@@ -25,8 +25,8 @@
     "unmarked": 0,
     "crossing": 3
    },
-   "bytes": 94930,
-   "sha256": "26976bfdff1d1d7da1445c4a7d08acf0783550d6d72bc8a07d01fe6bb5409a4e"
+   "bytes": 95631,
+   "sha256": "873fb1f134665ed56a7c6cb1c786024f438d237202d9b645b6c0a8853c2c99d9"
   },
   "Sh": {
    "places": 139,
@@ -39,7 +39,7 @@
     "crossing": 1
    },
    "bytes": 31360,
-   "sha256": "5588d18be9d715c32e975e45d14e1e4f99446bcf87214a849217f9f84bfa8de2"
+   "sha256": "11409452d5bbabae772522af44dcd684561da0c436de653aaeb8f048ffadac39"
   },
   "N": {
    "places": 268,
@@ -51,12 +51,12 @@
     "unmarked": 0,
     "crossing": 0
    },
-   "bytes": 70210,
-   "sha256": "12f030b475407675155d49eed588563e174ea6689ec6e8f67d9834b2f36fda45"
+   "bytes": 70208,
+   "sha256": "577ee032f1aa77f0871c802a58a2920f1b0488294b9cfd32a31a5058ed2aff98"
   },
   "R": {
-   "places": 515,
-   "roads": 816,
+   "places": 526,
+   "roads": 825,
    "crossings": 0,
    "crossingTypes": {
     "marked": 0,
@@ -64,11 +64,11 @@
     "unmarked": 0,
     "crossing": 0
    },
-   "bytes": 62149,
-   "sha256": "6a05747f35939b8c7260fb3b009be5f8266a7051bf18de65bb9942299121f965"
+   "bytes": 62550,
+   "sha256": "468fec56c04f68cb0d0a989f6d9d3efce85ba08e0ff1425ac5c20d8d02f653e6"
   },
   "B": {
-   "places": 594,
+   "places": 602,
    "roads": 654,
    "crossings": 0,
    "crossingTypes": {
@@ -77,8 +77,8 @@
     "unmarked": 0,
     "crossing": 0
    },
-   "bytes": 61579,
-   "sha256": "7ef7930917be15438d4b380e0cc6a35606c206aee2167e97d3a65814c70fb56c"
+   "bytes": 61709,
+   "sha256": "58c7d1d11b73abcc79a192d90b09315fce311164e9c69f93fd2f3626358b9af4"
   },
   "Lh": {
    "places": 138,
@@ -90,12 +90,12 @@
     "unmarked": 0,
     "crossing": 0
    },
-   "bytes": 23893,
-   "sha256": "8e792b353c112e57d0d8a91625b7fa25375a0c17b5b6ab848033dacffe204c2f"
+   "bytes": 23889,
+   "sha256": "bfcaadecc78f48f7e6342f2f73d4e3dae114b4b506d444cef4f1fbdf3ef0ddf6"
   },
   "K": {
-   "places": 3900,
-   "roads": 2906,
+   "places": 3987,
+   "roads": 2936,
    "crossings": 441,
    "crossingTypes": {
     "marked": 361,
@@ -103,8 +103,8 @@
     "unmarked": 3,
     "crossing": 76
    },
-   "bytes": 336694,
-   "sha256": "a0f80220e1ff2e4f35f4eb331a9295b5d35de0aa00ff4e33db332af87005f9e1"
+   "bytes": 341512,
+   "sha256": "013a1219f39e6ea54a60e8fe9fca176876b9c5eac87661bbe9676c9558290e93"
   },
   "AA": {
    "places": 874,
@@ -116,8 +116,8 @@
     "unmarked": 0,
     "crossing": 2
    },
-   "bytes": 55709,
-   "sha256": "ee079bcb8943128c42588439be80aa5849ea665a84dfd3197630ada824f6dd6c"
+   "bytes": 55707,
+   "sha256": "334489e6812e2a88d53b3d3f2dc84b8eb6a5795f85889a22883302858df84792"
   },
   "ADh": {
    "places": 1356,
@@ -130,7 +130,7 @@
     "crossing": 0
    },
    "bytes": 59370,
-   "sha256": "a739e7a835e25c2bae4f146529be7c87ed7ec9f0d63034bd0313b6ee7010b665"
+   "sha256": "3c840ef4dc3d73d965feaa24e180d1be665e12660e6a1b227c7882a3f935e38c"
   },
   "V": {
    "places": 133,
@@ -143,7 +143,7 @@
     "crossing": 0
    },
    "bytes": 6341,
-   "sha256": "0bebe82ebbca5e9fbc33b026bd5ec9958ffd4cd2c291d22cd0696cdbd56f451d"
+   "sha256": "b6e8ff4f2abaec53f84e526bfdac2400f63bb94b19812f7216cbe1b16107107a"
   },
   "M": {
    "places": 193,
@@ -155,8 +155,8 @@
     "unmarked": 0,
     "crossing": 0
    },
-   "bytes": 14381,
-   "sha256": "4e9d782d9aa52137a24a5175c18e8a341542b8384f5ab69fa8cb02d7f12f4191"
+   "bytes": 14382,
+   "sha256": "39868790b9ccd3bd230e75efb898f5331e0d79388f716193994e748bfd7e0a6e"
   },
   "F": {
    "places": 24,
@@ -169,7 +169,7 @@
     "crossing": 0
    },
    "bytes": 7737,
-   "sha256": "49970a39c36b205fde78b0ba1efd268d07fa6e3e6e64bc9a4a1232c6e0e68d4c"
+   "sha256": "77119bcb20186b9a92870bc3cf0b4efc0f6d5c30f24720ece1bd8371232858cb"
   },
   "Dh": {
    "places": 367,
@@ -182,7 +182,7 @@
     "crossing": 1
    },
    "bytes": 31279,
-   "sha256": "c70b48bd9310418c71208cfa30bf0db85bceb2b9dead316cd5b4410d3a5cd294"
+   "sha256": "b04233411cbdc97750497c743bedfa006ea941f31f1b26cfdaa1b6d3afd03b6c"
   },
   "Th": {
    "places": 71,
@@ -195,11 +195,11 @@
     "crossing": 0
    },
    "bytes": 27283,
-   "sha256": "667f2aa508974d64bb7dd289210dcd776680438bfda85ea1c4e7a2d0d55d5321"
+   "sha256": "e2df9862abdb0e7993a89812fe6d465de095df2206c99faff0bdad2d3c0ef637"
   },
   "L": {
    "places": 112,
-   "roads": 627,
+   "roads": 635,
    "crossings": 41,
    "crossingTypes": {
     "marked": 41,
@@ -207,8 +207,8 @@
     "unmarked": 0,
     "crossing": 0
    },
-   "bytes": 53455,
-   "sha256": "071612438d885a3fae50dbb67ec03cf304437da66baf183fef30d1b3344450e4"
+   "bytes": 53818,
+   "sha256": "e57b67bc108b11923c51a16767d111c2af090dc36d54c7e4411799627eba6a23"
   },
   "GA": {
    "places": 172,
@@ -220,12 +220,12 @@
     "unmarked": 0,
     "crossing": 0
    },
-   "bytes": 26539,
-   "sha256": "ca5c7fb1d85ea7ef1636b47edbfcaac27cf10fe9d6c134326f6ba30a463e8347"
+   "bytes": 26538,
+   "sha256": "c0e491234d8fefd0a28d0b670f4f8a578a4dfd00cde154de78fa540602388385"
   },
   "GDh": {
    "places": 203,
-   "roads": 582,
+   "roads": 589,
    "crossings": 1,
    "crossingTypes": {
     "marked": 1,
@@ -233,11 +233,11 @@
     "unmarked": 0,
     "crossing": 0
    },
-   "bytes": 44969,
-   "sha256": "7e7dc3199cd758f0969c971ba01d7055e94a67301a558b15973cbed70c879484"
+   "bytes": 46435,
+   "sha256": "6d7495dcfd051c1e1a203d58569e440cb19a9fd431731554dac7d1a3eefcef6d"
   },
   "Gn": {
-   "places": 287,
+   "places": 288,
    "roads": 569,
    "crossings": 3,
    "crossingTypes": {
@@ -246,8 +246,8 @@
     "unmarked": 0,
     "crossing": 3
    },
-   "bytes": 47627,
-   "sha256": "32e958f423bda2f83f3dc7c80f95d10a7339eed16ab84de542fbc06cb2d17708"
+   "bytes": 47673,
+   "sha256": "f52b9c32760925976a23da6b32e818b629d01cd7982c94931de51062343f3d40"
   },
   "S": {
    "places": 650,
@@ -260,9 +260,9 @@
     "crossing": 1
    },
    "bytes": 97692,
-   "sha256": "5cef225b2e5283de03c5fa9ce9fbd29d2d4837495624b7c6c40669f5870bc1b9"
+   "sha256": "53313495e74357c5d09fcbfaa484a60d338613ad36dedabca669abd94a46e0e1"
   }
  },
  "busRoutes": 6,
- "stamp": "2026-11-30T04:11:06Z"
+ "stamp": "2026-12-09T15:10:41Z"
 }
