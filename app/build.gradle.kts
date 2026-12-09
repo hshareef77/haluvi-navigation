@@ -12,7 +12,7 @@ android {
         minSdk = 26
         targetSdk = 35
         versionCode = System.getenv("ANDROID_VERSION_CODE")?.toIntOrNull() ?: 43
-        versionName = "3.23.0"
+        versionName = "3.24.0"
     }
 
     val keyStorePath = System.getenv("ANDROID_KEYSTORE_PATH")
