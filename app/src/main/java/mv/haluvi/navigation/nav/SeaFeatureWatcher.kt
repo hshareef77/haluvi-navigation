@@ -70,7 +70,14 @@ class SeaFeatureWatcher(
         val layer = mv.haluvi.navigation.data.AdministrativeAtollLayer
         if (runCatching { layer.status(context).count }.getOrDefault(0) != 21) return
         val candidate = runCatching { layer.atollAt(context, fix.lat, fix.lon) }.getOrNull()
-        if (!hasAtollFix) { currentAtoll = candidate; hasAtollFix = true; return }
+        if (!hasAtollFix) {
+            currentAtoll = candidate; hasAtollFix = true
+            candidate?.let {
+                speaker.speak("You are in ${it.name} administrative atoll.", flush = false)
+                lastAnnouncementAt = SystemClock.elapsedRealtime()
+            }
+            return
+        }
         if (candidate?.sourceId == currentAtoll?.sourceId) {
             pendingAtoll = null; pendingAtollCount = 0; pendingAtollStart = null
             return
