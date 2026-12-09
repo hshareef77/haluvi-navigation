@@ -54,7 +54,7 @@ class Settings(context: Context) {
     var exploreMine by bool("exploreMine", true)
     var exploreFood by bool("exploreFood", true)
     var exploreShops by bool("exploreShops", true)
-    var exploreOther by bool("exploreOther", true)
+    var exploreOther by bool("exploreOther", false)
     var exploreHotels by bool("exploreHotels", true)
     /** House names (Moonimaage, Daisy Villa ...): many, so off by default. */
     var exploreHouses by bool("exploreHouses", false)

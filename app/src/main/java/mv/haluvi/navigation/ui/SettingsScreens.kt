@@ -53,6 +53,7 @@ class SettingsScreen : Screen() {
                 "Accessible navigation for blind and low vision people in the Maldives.",
                 "Developed by Hussain Shareef.",
                 "Map data © OpenStreetMap contributors, available under the Open Database License (openstreetmap.org/copyright).",
+                "Marine harbour, jetty and marker records © OpenStreetMap contributors, available under the Open Database License.",
                 "Official island names and boundaries may also come from OneMap Maldives. Contains information licensed under the Data Usage License of the Geomatics Department, Ministry of Infrastructure, Housing and Urban Development.",
                 "Bus and ferry routes, stops and times: RTL (Raajje Transport Link), from its public route data. Times can change: check with RTL.",
                 "Places can also come from Google Maps when you turn it on."
@@ -72,6 +73,7 @@ class VoiceSettingsScreen : Screen() {
         toggle(ui, "Voice", { s.voiceOn }) { s.voiceOn = it }
         toggle(ui, "Use music volume for voice feedback", { s.voiceFeedbackMusicVolume }) {
             s.voiceFeedbackMusicVolume = it
+            g.speaker.applyVolumeMode()
         }
         ui.info(if (s.voiceFeedbackMusicVolume) "Voice feedback uses music volume."
             else "Voice feedback matches accessibility volume.")
@@ -117,7 +119,7 @@ class NavigationSettingsScreen : Screen() {
 
         ui.heading("Islands and alerts")
         toggle(ui, "Island stop announcements", { s.islandStopAnnouncementsOn }) { s.islandStopAnnouncementsOn = it }
-        toggle(ui, "Nearby sea feature announcements", { s.marineFeatureAnnouncementsOn }) { s.marineFeatureAnnouncementsOn = it }
+        toggle(ui, "Sea feature and atoll announcements", { s.marineFeatureAnnouncementsOn }) { s.marineFeatureAnnouncementsOn = it }
         islandAlertsToggle(this, ui)
         toggle(ui, "Download geographical data on mobile", { s.geoDataMobileDownloads }) { s.geoDataMobileDownloads = it }
         if (!s.geoDataMobileDownloads) ui.info("Automatic geographical downloads wait for Wi-Fi.")

@@ -24,11 +24,15 @@ internal object OneMapIslandLayer {
 
     data class OfficialIsland(
         val objectId: Long, val name: String, val alternateName: String, val atoll: String,
-        val center: LatLon, val rings: List<List<LatLon>>
+        val center: LatLon, val rings: List<List<LatLon>>,
+        val featureCode: String = "", val category: String = "", val sector: String = "",
+        val usage: String = "", val primaryAgency: String = "", val capital: String = "",
+        val areaHectares: Double? = null
     )
 
     @Volatile private var cache: List<OfficialIsland> = emptyList()
     @Volatile private var downloadedAt = 0L
+    @Volatile private var cacheVersion = 0
     @Volatile private var lastAttemptAt = 0L
     @Volatile private var loaded = false
     private val lock = Any()
@@ -42,6 +46,7 @@ internal object OneMapIslandLayer {
         runCatching {
             val root = JSONObject(file(context).readText())
             downloadedAt = root.optLong("downloadedAt")
+            cacheVersion = root.optInt("version", 0)
             val rows = root.optJSONArray("islands") ?: JSONArray()
             val expected = root.optString("sha256")
             require(expected.isBlank() || expected == sha256(rows.toString()))
@@ -62,7 +67,7 @@ internal object OneMapIslandLayer {
     suspend fun ensureFresh(context: Context, forceRetry: Boolean = false, onProgress: (String) -> Unit = {}) {
         load(context)
         val now = System.currentTimeMillis()
-        if (downloadedAt > 0 && now - downloadedAt < REFRESH_MS) return
+        if (downloadedAt > 0 && cacheVersion >= 3 && now - downloadedAt < REFRESH_MS) return
         val updatePrefs = context.getSharedPreferences("geo_data_updates", Context.MODE_PRIVATE)
         synchronized(lock) {
             val lastAttempt = maxOf(lastAttemptAt, updatePrefs.getLong("onemap_islands_attempt", 0L))
@@ -79,7 +84,7 @@ internal object OneMapIslandLayer {
             while (all.size < expected) {
                 kotlinx.coroutines.currentCoroutineContext().ensureActive()
                 onProgress("OneMap island boundaries: ${all.size} received.")
-                val url = "$BASE/query?where=1%3D1&outFields=OBJECTID,atoll,islandName,islandNa_1,longitude,latitude&returnGeometry=true&outSR=4326&orderByFields=OBJECTID%20ASC&resultOffset=$offset&resultRecordCount=$PAGE_SIZE&returnZ=false&returnM=false&f=json"
+                val url = "$BASE/query?where=1%3D1&outFields=OBJECTID,FCODE,atoll,islandName,islandNa_1,longitude,latitude,capital,Area_ha,category,Sector,Usage,PrimAgency&returnGeometry=true&outSR=4326&orderByFields=OBJECTID%20ASC&resultOffset=$offset&resultRecordCount=$PAGE_SIZE&returnZ=false&returnM=false&f=json"
                 val root = JSONObject(Http.get(url, connectMs = 15000, readMs = 60000))
                 root.optJSONObject("error")?.let { error("OneMap error: ${it.optString("message")}") }
                 val features = root.optJSONArray("features") ?: error("OneMap returned no island records.")
@@ -99,7 +104,7 @@ internal object OneMapIslandLayer {
         synchronized(lock) {
             val islandRows = JSONArray().apply { rows.forEach { put(toJson(it)) } }
             val root = JSONObject()
-                .put("version", 2)
+                .put("version", 3)
                 .put("downloadedAt", now)
                 .put("attribution", "Contains information licensed under Data Usage License – Geomatics Department of Ministry of Infrastructure, Housing and Urban Development.")
                 .put("sha256", sha256(islandRows.toString()))
@@ -108,6 +113,7 @@ internal object OneMapIslandLayer {
             stageFile(context).delete()
             cache = rows
             downloadedAt = now
+            cacheVersion = 3
         }
         onProgress("OneMap island names and boundaries saved.")
     }
@@ -135,7 +141,10 @@ internal object OneMapIslandLayer {
             a.optString("latitude").toDoubleOrNull() ?: rings.first().map { it.lat }.average(),
             a.optString("longitude").toDoubleOrNull() ?: rings.first().map { it.lon }.average()
         )
-        return OfficialIsland(id, name, a.optString("islandNa_1"), a.optString("atoll"), center, rings)
+        return OfficialIsland(id, name, a.optString("islandNa_1"), a.optString("atoll"), center, rings,
+            a.optString("FCODE"), a.optString("category"), a.optString("Sector"), a.optString("Usage"),
+            a.optString("PrimAgency"), a.optString("capital"),
+            a.optString("Area_ha").toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0.0 })
     }
 
     private fun parseStored(item: JSONObject?): OfficialIsland? {
@@ -151,12 +160,17 @@ internal object OneMapIslandLayer {
         if (rings.isEmpty()) return null
         val center = item.optJSONArray("center")?.let { LatLon(it.optDouble(0), it.optDouble(1)) } ?: rings.first().first()
         return OfficialIsland(item.optLong("id"), item.optString("name"), item.optString("alternateName"),
-            item.optString("atoll"), center, rings)
+            item.optString("atoll"), center, rings, item.optString("featureCode"), item.optString("category"),
+            item.optString("sector"), item.optString("usage"), item.optString("primaryAgency"),
+            item.optString("capital"), item.optString("areaHectares").toDoubleOrNull())
     }
 
     private fun toJson(island: OfficialIsland) = JSONObject().apply {
         put("id", island.objectId).put("name", island.name).put("alternateName", island.alternateName)
         put("atoll", island.atoll).put("center", JSONArray().put(island.center.lat).put(island.center.lon))
+        put("featureCode", island.featureCode).put("category", island.category).put("sector", island.sector)
+        put("usage", island.usage).put("primaryAgency", island.primaryAgency).put("capital", island.capital)
+        island.areaHectares?.let { put("areaHectares", it) }
         put("rings", JSONArray().apply {
             island.rings.forEach { ring -> put(JSONArray().apply { ring.forEach { put(JSONArray().put(it.lat).put(it.lon)) } }) }
         })
@@ -170,6 +184,7 @@ internal object OneMapIslandLayer {
             val root = JSONObject(stage.readText())
             val data = root.getJSONArray("islands")
             require(root.optString("source") == BASE)
+            require(root.optInt("version", 0) >= 2)
             require(root.optString("sha256") == sha256(data.toString()))
             val parsed = (0 until data.length()).mapNotNull { parseStored(data.optJSONObject(it)) }
             require(parsed.isNotEmpty() && parsed.map { it.objectId }.distinct().size == parsed.size)
@@ -186,7 +201,7 @@ internal object OneMapIslandLayer {
 
     private fun writeStage(context: Context, offset: Int, rows: List<OfficialIsland>) {
         val data = JSONArray().apply { rows.forEach { put(toJson(it)) } }
-        val root = JSONObject().put("version", 1).put("source", BASE).put("offset", offset)
+        val root = JSONObject().put("version", 2).put("source", BASE).put("offset", offset)
             .put("sha256", sha256(data.toString())).put("islands", data)
         writeAtomic(stageFile(context), root.toString())
     }
