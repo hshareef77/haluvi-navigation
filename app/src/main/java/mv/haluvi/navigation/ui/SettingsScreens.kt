@@ -71,7 +71,12 @@ class VoiceSettingsScreen : Screen() {
         val (scroll, ui) = UiBuilder.scrolling(host)
         titleView = ui.title("Voice and vibration")
         toggle(ui, "Voice", { s.voiceOn }) { s.voiceOn = it }
-        ui.info("Uses your phone's default speech engine at accessibility volume.")
+        toggle(ui, "Use music volume for voice feedback", { s.voiceFeedbackMusicVolume }) {
+            s.voiceFeedbackMusicVolume = it
+            g.speaker.applyVolumeMode()
+        }
+        ui.info(if (s.voiceFeedbackMusicVolume) "Voice feedback uses music volume."
+            else "Voice feedback matches accessibility volume.")
         ui.button("Speech rate: ${String.format(Locale.US, "%.2f", s.speechRate)}") {
             host.show(Pickers.number(host, "Speech rate", "1.00 is normal.", listOf(75, 90, 100, 125, 150, 175, 200), (s.speechRate * 100).roundToInt(),
                 { String.format(Locale.US, "%.2f", it / 100f) }) { s.speechRate = it / 100f; g.speaker.applyRate() })
