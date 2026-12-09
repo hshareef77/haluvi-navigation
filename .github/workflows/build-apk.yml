@@ -1,11 +1,6 @@
 name: Build Android APK
 on:
   workflow_dispatch:
-  push:
-    branches: [codex/geography-integration-clean-20261209]
-    paths:
-      - 'app/**'
-      - '.github/workflows/build-apk.yml'
   pull_request:
     branches: [main]
     paths:
