@@ -1,5 +1,10 @@
 name: Signed Android Release
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'app/src/**'
+      - '.github/workflows/build-release.yml'
   workflow_dispatch:
     inputs:
       format:
