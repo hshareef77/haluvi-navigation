@@ -66,6 +66,8 @@ class Settings(context: Context) {
     var islandAlertsOn by bool("islandAlertsOn", false)
     /** Island trips: false = sea (ferry, boat), true = air (plane, seaplane). */
     var islandTravelAir by bool("islandTravelAir", false)
+    /** Allow background geographical updates on metered mobile connections. Wi-Fi only by default. */
+    var geoDataMobileDownloads by bool("geoDataMobileDownloads", false)
     /** Places "From": saved place id, or empty for my GPS location. */
     var placeFromId by string("placeFromId", "")
     /** Islands "From": island key, or empty for the GPS island. */

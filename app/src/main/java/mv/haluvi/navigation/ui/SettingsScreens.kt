@@ -114,6 +114,8 @@ class NavigationSettingsScreen : Screen() {
         ui.heading("Islands and alerts")
         toggle(ui, "Island stop announcements", { s.islandStopAnnouncementsOn }) { s.islandStopAnnouncementsOn = it }
         islandAlertsToggle(this, ui)
+        toggle(ui, "Download geographical data on mobile", { s.geoDataMobileDownloads }) { s.geoDataMobileDownloads = it }
+        if (!s.geoDataMobileDownloads) ui.info("Automatic geographical downloads wait for Wi-Fi.")
         ui.button("Route settings") { host.show { RouteSettingsScreen() } }
 
         ui.heading("Advanced")

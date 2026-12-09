@@ -10,6 +10,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
 import kotlin.math.atan
 import kotlin.math.exp
 
@@ -33,6 +34,7 @@ internal object OneMapIslandLayer {
     private val lock = Any()
 
     private fun file(context: Context) = File(context.filesDir, "onemap_islands.json")
+    private fun stageFile(context: Context) = File(context.filesDir, "onemap_islands.download.json")
 
     fun load(context: Context): Unit = synchronized(lock) {
         if (loaded) return
@@ -41,7 +43,11 @@ internal object OneMapIslandLayer {
             val root = JSONObject(file(context).readText())
             downloadedAt = root.optLong("downloadedAt")
             val rows = root.optJSONArray("islands") ?: JSONArray()
-            cache = (0 until rows.length()).mapNotNull { parseStored(rows.optJSONObject(it)) }
+            val expected = root.optString("sha256")
+            require(expected.isBlank() || expected == sha256(rows.toString()))
+            val parsed = (0 until rows.length()).mapNotNull { parseStored(rows.optJSONObject(it)) }
+            require(parsed.isNotEmpty())
+            cache = parsed
         }
         Unit
     }
@@ -62,30 +68,41 @@ internal object OneMapIslandLayer {
             lastAttemptAt = now
         }
         val rows = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val expected = JSONObject(Http.get("$BASE/query?where=1%3D1&returnCountOnly=true&f=json", connectMs = 15000, readMs = 60000))
+                .optInt("count", -1)
+            require(expected > 0) { "OneMap returned an invalid island count." }
             val all = ArrayList<OfficialIsland>()
-            var offset = 0
-            while (true) {
+            var offset = readStage(context, all)
+            while (all.size < expected) {
                 kotlinx.coroutines.currentCoroutineContext().ensureActive()
                 onProgress("OneMap island boundaries: ${all.size} received.")
-                val url = "$BASE/query?where=1%3D1&outFields=OBJECTID,atoll,islandName,islandNa_1,longitude,latitude&returnGeometry=true&outSR=4326&resultOffset=$offset&resultRecordCount=$PAGE_SIZE&returnZ=false&returnM=false&f=json"
+                val url = "$BASE/query?where=1%3D1&outFields=OBJECTID,atoll,islandName,islandNa_1,longitude,latitude&returnGeometry=true&outSR=4326&orderByFields=OBJECTID%20ASC&resultOffset=$offset&resultRecordCount=$PAGE_SIZE&returnZ=false&returnM=false&f=json"
                 val root = JSONObject(Http.get(url, connectMs = 15000, readMs = 60000))
                 root.optJSONObject("error")?.let { error("OneMap error: ${it.optString("message")}") }
                 val features = root.optJSONArray("features") ?: error("OneMap returned no island records.")
-                for (index in 0 until features.length()) parseFeature(features.optJSONObject(index))?.let(all::add)
-                if (features.length() == 0) break
+                for (index in 0 until features.length()) parseFeature(features.optJSONObject(index))?.let { incoming ->
+                    if (all.none { it.objectId == incoming.objectId }) all.add(incoming)
+                }
+                if (features.length() == 0) error("OneMap ended before all island boundaries were received.")
                 offset += features.length()
-                if (features.length() < PAGE_SIZE && !root.optBoolean("exceededTransferLimit")) break
+                writeStage(context, offset, all)
+                if (features.length() < PAGE_SIZE && !root.optBoolean("exceededTransferLimit") && all.size < expected)
+                    error("OneMap returned fewer island boundaries than its advertised count.")
             }
-            if (all.isEmpty()) error("OneMap returned no usable island boundaries.")
+            if (all.size != expected) error("OneMap returned ${all.size} of $expected island boundaries.")
+            if (all.map { it.objectId }.distinct().size != all.size) error("OneMap returned duplicate island identifiers.")
             all
         }
         synchronized(lock) {
+            val islandRows = JSONArray().apply { rows.forEach { put(toJson(it)) } }
             val root = JSONObject()
-                .put("version", 1)
+                .put("version", 2)
                 .put("downloadedAt", now)
                 .put("attribution", "Contains information licensed under Data Usage License – Geomatics Department of Ministry of Infrastructure, Housing and Urban Development.")
-                .put("islands", JSONArray().apply { rows.forEach { put(toJson(it)) } })
+                .put("sha256", sha256(islandRows.toString()))
+                .put("islands", islandRows)
             writeAtomic(file(context), root.toString())
+            stageFile(context).delete()
             cache = rows
             downloadedAt = now
         }
@@ -141,6 +158,38 @@ internal object OneMapIslandLayer {
             island.rings.forEach { ring -> put(JSONArray().apply { ring.forEach { put(JSONArray().put(it.lat).put(it.lon)) } }) }
         })
     }
+
+    /** Returns the last fully written page offset so a later attempt can resume safely. */
+    private fun readStage(context: Context, output: MutableList<OfficialIsland>): Int {
+        val stage = stageFile(context)
+        if (!stage.isFile) return 0
+        return runCatching {
+            val root = JSONObject(stage.readText())
+            val data = root.getJSONArray("islands")
+            require(root.optString("source") == BASE)
+            require(root.optString("sha256") == sha256(data.toString()))
+            val parsed = (0 until data.length()).mapNotNull { parseStored(data.optJSONObject(it)) }
+            require(parsed.isNotEmpty() && parsed.map { it.objectId }.distinct().size == parsed.size)
+            val offset = root.optInt("offset", 0)
+            require(offset >= parsed.size)
+            output.addAll(parsed)
+            offset
+        }.getOrElse {
+            stage.delete()
+            output.clear()
+            0
+        }
+    }
+
+    private fun writeStage(context: Context, offset: Int, rows: List<OfficialIsland>) {
+        val data = JSONArray().apply { rows.forEach { put(toJson(it)) } }
+        val root = JSONObject().put("version", 1).put("source", BASE).put("offset", offset)
+            .put("sha256", sha256(data.toString())).put("islands", data)
+        writeAtomic(stageFile(context), root.toString())
+    }
+
+    private fun sha256(value: String): String = MessageDigest.getInstance("SHA-256")
+        .digest(value.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
 
     private fun mercatorToLatLon(x: Double, y: Double): Pair<Double, Double> {
         val lon = Math.toDegrees(x / MERCATOR_RADIUS)
