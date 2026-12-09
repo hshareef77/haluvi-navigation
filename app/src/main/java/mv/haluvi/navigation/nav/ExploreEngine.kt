@@ -106,7 +106,7 @@ class ExploreEngine(
         override fun run() {
             if (!active) return
             runCatching { step() }
-            main.postDelayed(this, 2000)
+            main.postDelayed(this, 1500)
         }
     }
 
@@ -194,11 +194,13 @@ class ExploreEngine(
     private fun say(text: String, force: Boolean = false): Boolean {
         if (!force) {
             if (nav.imminentManeuver()) return false
-            if (now - lastSpeakMs < 3000) return false
+            if (mv.haluvi.navigation.AppGraph.routeTrip.quietForExplore()) return false
+            if (now - lastSpeakMs < 1800) return false
         }
         lastSpeakMs = now
         lastSpoken = text
-        speaker.speak(text, flush = force)
+        // Never cut off a navigation or ride announcement.
+        speaker.speak(text, flush = false)
         return true
     }
 
@@ -229,7 +231,9 @@ class ExploreEngine(
     /** Matches the position to a downloaded road: close to the line and, when moving, along your direction. */
     private fun snapToRoad(f: Fix, moving: Boolean): Pair<Int, Double>? {
         if (roads.isEmpty()) return null
-        val maxD = maxOf(15.0, f.accuracy)
+        // Poor accuracy widens the search only to a practical ceiling. It must not make a
+        // distant parallel road a more attractive match simply because the error radius grew.
+        val maxD = maxOf(12.0, minOf(35.0, f.accuracy * 1.5))
         var best = -1
         var bestScore = Double.MAX_VALUE
         var bestD = 0.0
@@ -238,22 +242,38 @@ class ExploreEngine(
                 val a = r.points[i]; val b = r.points[i + 1]
                 val d = Geo.distanceToSegment(f.lat, f.lon, a[0], a[1], b[0], b[1])
                 if (d > maxD) continue
-                var score = d
+                var headingDifference = 0.0
                 if (moving && f.bearing != null) {
                     val segB = Geo.bearing(a[0], a[1], b[0], b[1])
                     val diff = Geo.angleBetween(f.bearing, segB)
                     val along = minOf(diff, 180 - diff) // either direction along the road
-                    if (along > 45) continue
-                    score += along * 0.3
+                    if (along > 35 + minOf(f.accuracy, 50.0) * 0.5) continue
+                    headingDifference = along
                 }
-                if (ri == currentRoadIndex) score -= 3 // small preference to stay on the same road
+                val connection = when {
+                    currentRoadIndex !in roads.indices || ri == currentRoadIndex -> 2
+                    else -> roadsConnectionConfidence(roads[currentRoadIndex], r)
+                }
+                val score = gpsRoadMatchScore(d, f.accuracy, headingDifference,
+                    sameRoad = ri == currentRoadIndex, connectionConfidence = connection)
                 if (score < bestScore) { bestScore = score; best = ri; bestD = d }
             }
         }
         return if (best >= 0) best to bestD else null
     }
 
+    private fun roadsConnectionConfidence(a: DownloadedRoad, b: DownloadedRoad): Int {
+        if (a.nodeIdsVerified && b.nodeIdsVerified) {
+            val nodes = a.nodeIds.toHashSet()
+            return if (b.nodeIds.any(nodes::contains)) 2 else 0
+        }
+        // Coordinate-only map/backup data is weaker evidence; require a shared stored vertex.
+        val points = a.points.mapTo(HashSet()) { "${(it[0] * 1e7).toLong()},${(it[1] * 1e7).toLong()}" }
+        return if (b.points.any { "${(it[0] * 1e7).toLong()},${(it[1] * 1e7).toLong()}" in points }) 1 else 0
+    }
+
     private fun checkRoad(f: Fix, moving: Boolean): Boolean {
+        roadSuffix = ""
         // 1) Active Google route knows the road.
         val routeRoad = nav.currentRouteRoadName()
         if (routeRoad.isNotBlank()) return acceptRoad(routeRoad, moving, strong = true)
@@ -263,6 +283,7 @@ class ExploreEngine(
         if (snap != null) {
             currentRoadIndex = snap.first
             val name = roads[snap.first].name.ifBlank { "an unnamed road" }
+            roadSuffix = onewayText(roads[snap.first], f)
             return acceptRoad(name, moving, strong = snap.second <= 8 && moving)
         }
         if (roads.isNotEmpty()) currentRoadIndex = -1
@@ -297,7 +318,7 @@ class ExploreEngine(
         if (confirmedRoad.equals(road, true)) return false
         confirmedRoad = road
         if (!moving && lastSpoken.isNotEmpty()) return false
-        return say("On $road.")
+        return say("On $road$roadSuffix.")
     }
 
     /** The way you walk along your road: the road's direction nearest to your movement. */
@@ -311,6 +332,38 @@ class ExploreEngine(
      * Intersections on your road, said once about 25 m before (driving 80 m), with which way the roads go:
      * "Crossing with Sosun Magu, 25 meters." / "Road on your left, Sosun Magu, 25 meters." / "Road on your right, 25 meters."
      */
+    private var roadSuffix = ""
+
+    /** For a one-way road: which way its traffic goes compared with you. "" for two-way roads. */
+    private fun onewayText(r: DownloadedRoad, f: Fix): String {
+        val heading = f.bearing ?: return ""
+        if (!r.oneway || r.points.size < 2) return ""
+        var bi = 0; var bd = Double.MAX_VALUE
+        for (i in 0 until r.points.size - 1) {
+            val a = r.points[i]; val b = r.points[i + 1]
+            val d = Geo.distanceToSegment(f.lat, f.lon, a[0], a[1], b[0], b[1])
+            if (d < bd) { bd = d; bi = i }
+        }
+        val a = r.points[bi]; val b = r.points[bi + 1]
+        val traffic = Geo.bearing(a[0], a[1], b[0], b[1]) // map order is the traffic direction of a one-way road
+        return if (Geo.angleBetween(heading, traffic) <= 90) ", one-way, traffic going your way" else ", one-way, traffic coming towards you"
+    }
+
+    private fun hasSideRoad(j: Junction, ri: Int, heading: Double): Boolean {
+        for (oi in j.roadIdx) {
+            if (oi == ri) continue
+            val r = roads[oi]
+            val idx = r.points.indexOfFirst { String.format(Locale.US, "%.6f,%.6f", it[0], it[1]) == j.key }
+            if (idx < 0) continue
+            for (n in listOf(idx - 1, idx + 1)) {
+                val p = r.points.getOrNull(n) ?: continue
+                val rel = kotlin.math.abs(Geo.headingDifference(heading, Geo.bearing(j.lat, j.lon, p[0], p[1])))
+                if (rel in 30.0..150.0) return true
+            }
+        }
+        return false
+    }
+
     private fun checkJunction(f: Fix): Boolean {
         val ri = currentRoadIndex
         val heading = roadHeading(f) ?: return false
@@ -324,13 +377,15 @@ class ExploreEngine(
             val d = Geo.distance(f.lat, f.lon, j.lat, j.lon)
             if (d < 6 || d > maxD) continue
             if (Geo.angleBetween(heading, Geo.bearing(f.lat, f.lon, j.lat, j.lon)) > 35) continue
-            if (d < bestD) { bestD = d; best = j }
+            // Only real intersections: another road leaves to the left or right (not just a point on a bend).
+            if (d < bestD && hasSideRoad(j, ri, heading)) { bestD = d; best = j }
         }
         val j = best ?: return false
         if ((spokenJunctions[j.key] ?: 0L) > now - 180_000) return false
         // Which way each other road leaves the intersection, seen from your direction.
         val left = LinkedHashSet<String>(); val right = LinkedHashSet<String>()
         var anyLeft = false; var anyRight = false
+        var trafficFrom: String? = null
         for (oi in j.roadIdx) {
             if (oi == ri) continue
             val r = roads[oi]
@@ -340,6 +395,12 @@ class ExploreEngine(
                 val p = r.points.getOrNull(n) ?: continue
                 val rel = -Geo.headingDifference(heading, Geo.bearing(j.lat, j.lon, p[0], p[1])) // positive = right
                 val name = r.name.takeIf { it.isNotBlank() && !it.equals(confirmedRoad, true) }
+                // A one-way road you will cross: traffic moves along the map order, so it comes from the other side.
+                if (r.oneway && trafficFrom == null) {
+                    val move = if (n == idx + 1) Geo.bearing(j.lat, j.lon, p[0], p[1]) else Geo.bearing(p[0], p[1], j.lat, j.lon)
+                    val mrel = -Geo.headingDifference(heading, move)
+                    if (mrel in 30.0..150.0) trafficFrom = "left" else if (mrel in -150.0..-30.0) trafficFrom = "right"
+                }
                 if (rel in 30.0..150.0) { anyRight = true; name?.let { right.add(it) } }
                 else if (rel in -150.0..-30.0) { anyLeft = true; name?.let { left.add(it) } }
             }
@@ -353,7 +414,8 @@ class ExploreEngine(
             anyRight -> "Road on your right" + (right.firstOrNull()?.let { ", $it" } ?: "") + ", $dist."
             else -> return false // the road only continues (a bend), nothing to say
         }
-        if (say(text)) { spokenJunctions[j.key] = now; return true }
+        val full = trafficFrom?.let { text.removeSuffix(".") + ", one-way, traffic from your $it." } ?: text
+        if (say(full)) { spokenJunctions[j.key] = now; return true }
         return false
     }
 
@@ -376,9 +438,14 @@ class ExploreEngine(
         return when (p.categoryId) {
             "food" -> settings.exploreFood
             "shop" -> settings.exploreShops
-            else -> settings.exploreOther
+            "hotel" -> settings.exploreHotels
+            else -> if (looksLikeHouse(p.name)) settings.exploreHouses else settings.exploreOther
         }
     }
+
+    /** Maldivian house names: "...ge" (Moonimaage), villas, manzils, houses. */
+    private val houseName = Regex("(?i)(ge|villa|manzil|house|hiyaa?)$")
+    private fun looksLikeHouse(name: String): Boolean = houseName.containsMatchIn(name.trim())
 
     /**
      * Places are said when you pass them: beside you now (not ahead), with the side from the road direction.
@@ -388,7 +455,7 @@ class ExploreEngine(
         val heading = roadHeading(f) ?: return false
         val driving = settings.travelMode == TravelMode.DRIVING || (f.speedMps ?: 0.0) >= 3.5
         val maxSide = if (driving) 40.0 else 20.0
-        val ahead = if (driving) 25.0 else 8.0
+        val ahead = if (driving) 25.0 else 12.0
         val dest = nav.target
         val candidates = ArrayList<Triple<PlaceCandidate, Double, String>>()
         fun consider(p: PlaceCandidate) {
@@ -439,4 +506,17 @@ class ExploreEngine(
             }
         }
     }
+}
+
+/** Lower score wins; accurate heading and graph continuity help resolve nearby parallel roads. */
+internal fun gpsRoadMatchScore(
+    lateralMeters: Double,
+    accuracyMeters: Double,
+    headingDifferenceDegrees: Double,
+    sameRoad: Boolean,
+    connectionConfidence: Int
+): Double {
+    val headingConfidence = (1.0 - accuracyMeters.coerceAtLeast(0.0) / 50.0).coerceIn(0.0, 1.0)
+    val continuityPenalty = when { sameRoad -> -4.0; connectionConfidence >= 2 -> 0.0; connectionConfidence == 1 -> 5.0; else -> 12.0 }
+    return lateralMeters + headingDifferenceDegrees * 0.5 * headingConfidence + continuityPenalty
 }

@@ -109,7 +109,7 @@ class NavigationEngine(
     /** Changes when you choose a route yourself (Route steps), so an older route request does not replace it. */
     private var routeGen = 0
     private val spokenManeuvers = HashSet<String>()
-    private var offRouteCount = 0
+    private val offRouteConfirmation = OffRouteConfirmation()
     private var stepLiveIndex = -1
     private var stepLiveRemaining: Double? = null
     private var stepLiveLat = 0.0
@@ -229,7 +229,7 @@ class NavigationEngine(
         route = null; stepIndex = 0; routeBusy = false
         routeMessage = ""; instructionText = ""; distanceText = ""; directionText = ""; remainingMeters = null; etaSeconds = null
         speedText = ""; altitudeText = ""; gpsText = ""
-        spokenManeuvers.clear(); offRouteCount = 0; lastRouteRequestMs = 0
+        spokenManeuvers.clear(); offRouteConfirmation.reset(); lastRouteRequestMs = 0
         stepLiveIndex = -1; stepLiveRemaining = null; lastRemaining = null
         distHistory.clear(); arrivalCount = 0
         lastDistSpoken = -1; lastDistSpeakMs = 0; lastGpsWaitSpeakMs = 0
@@ -433,6 +433,20 @@ class NavigationEngine(
         val f = location.fix ?: return "Waiting for GPS."
         val b = Geo.bearing(f.lat, f.lon, t.lat, t.lon)
         val d = Geo.distance(f.lat, f.lon, t.lat, t.lon)
+        // Moving in a boat, plane or car: the direction from the way you travel (GPS), which a compass inside a
+        // metal plane or car cannot give reliably.
+        val travel = f.bearing
+        if (travel != null && (f.speedMps ?: 0.0) >= 4.0) {
+            val rel = -Geo.headingDifference(travel, b) // positive = right
+            val side = when {
+                kotlin.math.abs(rel) <= 20 -> "ahead"
+                kotlin.math.abs(rel) >= 160 -> "behind"
+                rel > 0 -> if (rel < 70) "ahead on your right" else if (rel <= 110) "on your right" else "behind on your right"
+                else -> if (rel > -70) "ahead on your left" else if (rel >= -110) "on your left" else "behind on your left"
+            }
+            return "${t.name}: $side, ${Phrases.where(travel, b).removePrefix("at ")} from the way you travel, ${Phrases.distance(d)}." +
+                if (t.kind == NavKind.ISLAND) " Pointing the phone works too, but is only approximate inside a plane." else ""
+        }
         val base = "${t.name}: ${Phrases.where(compass.heading, b).removePrefix("at ")}, ${Phrases.distance(d)} in a straight line."
         // With a road route the vibration points along the route, so the pointing hint is only given without one.
         return if (route == null || t.kind == NavKind.ISLAND) "$base Point the phone; it vibrates when it points at it." else base
@@ -578,7 +592,7 @@ class NavigationEngine(
             val got = r
             if (got != null && got.steps.isNotEmpty()) {
                 val rerouted = route != null || spokenManeuvers.isNotEmpty()
-                route = got; stepIndex = 0; spokenManeuvers.clear(); offRouteCount = 0
+                route = got; stepIndex = 0; spokenManeuvers.clear(); offRouteConfirmation.reset()
                 stepLiveIndex = -1; stepLiveRemaining = null; lastRemaining = null
                 val source = if (got.source == "Offline") "Offline route" else "Google route"
                 routeMessage = "$source: ${Phrases.distance(got.distanceMeters)}, about ${Fmt.duration(got.durationSeconds)}."
@@ -598,7 +612,7 @@ class NavigationEngine(
         routeGen++
         routeBusy = false
         lastRouteRequestMs = now
-        route = r; stepIndex = 0; spokenManeuvers.clear(); offRouteCount = 0
+        route = r; stepIndex = 0; spokenManeuvers.clear(); offRouteConfirmation.reset()
         stepLiveIndex = -1; stepLiveRemaining = null; lastRemaining = null
         routeMessage = "Your chosen route: ${Phrases.distance(r.distanceMeters)}, about ${Fmt.duration(r.durationSeconds)}."
         location.fix?.let { routeTick(it, r, smoothedSpeed, announceFirst = true) }
@@ -759,9 +773,9 @@ class NavigationEngine(
         if (line.size >= 2 && !routeBusy) {
             val off = Geo.distanceToPolyline(f.lat, f.lon, line)
             val limit = max(if (driving) 50.0 else 30.0, f.accuracy * 1.5)
-            offRouteCount = if (off > limit && f.accuracy < 60) offRouteCount + 1 else 0
-            if (offRouteCount >= 3 && now - lastRouteRequestMs >= 15_000) {
-                offRouteCount = 0
+            val persistentlyOffRoute = offRouteConfirmation.observe(f.elapsedMs, f.accuracy, off > limit)
+            if (persistentlyOffRoute && now - lastRouteRequestMs >= 15_000) {
+                offRouteConfirmation.reset()
                 speaker.speak("Off route. Finding a new route.")
                 maybeRequestRoute(f, force = true)
             }
@@ -795,7 +809,8 @@ class NavigationEngine(
         lastPointProcessMs = now
         val f = location.fix ?: return
         // In a moving car or boat the phone is not being pointed; pointing vibration would mislead.
-        if ((f.speedMps ?: 0.0) > 3.0) { if (pointing) { pointing = false; haptics.stopFocus() }; return }
+        // Island trips (boat, plane): pointing works at any speed. Place trips: not in a moving car.
+        if (t.kind != NavKind.ISLAND && (f.speedMps ?: 0.0) > 3.0) { if (pointing) { pointing = false; haptics.stopFocus() }; return }
         // Only while Haluvi is on screen: never vibrate from the background or a locked phone in a pocket.
         if (!mv.haluvi.navigation.AppGraph.uiVisible) { if (pointing) { pointing = false; haptics.stopFocus() }; return }
         val bearing = aimBearing(f, t)

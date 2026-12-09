@@ -390,7 +390,11 @@ class OpenStreetMap {
     }
 
     /** A place from the map with its category (mosque, shop, health, ...). */
-    data class MapPlace(val name: String, val lat: Double, val lon: Double, val categoryId: String, val typeText: String, val address: String)
+    data class MapPlace(
+        val name: String, val lat: Double, val lon: Double, val categoryId: String,
+        val typeText: String, val address: String,
+        val sourceId: String = "", val sourceData: String = ""
+    )
 
     /** All named places inside a box, in one request (used by Offline maps for an atoll or island). */
     fun placesInBox(south: Double, west: Double, north: Double, east: Double): List<MapPlace> {
@@ -408,7 +412,6 @@ class OpenStreetMap {
     /** Places from Overpass elements (downloaded, or built into the app). */
     fun parsePlaces(arr: JSONArray): List<MapPlace> {
         val out = ArrayList<MapPlace>()
-        val seen = HashSet<String>()
         for (i in 0 until arr.length()) {
             val e = arr.getJSONObject(i)
             val t = e.optJSONObject("tags") ?: continue
@@ -430,8 +433,9 @@ class OpenStreetMap {
                 val have = listOfNotNull("shelter".takeIf { t.optString("shelter") == "yes" }, "bench".takeIf { t.optString("bench") == "yes" })
                 if (have.isNotEmpty()) addr = listOf(addr, "with " + have.joinToString(" and ")).filter { it.isNotBlank() }.joinToString(", ")
             }
-            val key = name.lowercase() + String.format(java.util.Locale.US, "%.5f%.5f", lat, lon)
-            if (seen.add(key)) out.add(MapPlace(name, lat, lon, cat, type, addr))
+            val elementId = e.optLong("id").takeIf { it > 0 }
+            val sourceId = elementId?.let { e.optString("type") + ":" + it }.orEmpty()
+            out.add(MapPlace(name, lat, lon, cat, type, addr, sourceId, t.toString()))
         }
         return out
     }
@@ -456,7 +460,8 @@ class OpenStreetMap {
 
     /** All roads and paths inside a box (with geometry), for offline road names, intersections and routing. */
     fun roadsInBox(south: Double, west: Double, north: Double, east: Double): List<DownloadedRoad> {
-        val q = "[out:json][timeout:180];way($south,$west,$north,$east)[\"highway\"~\"^(primary|secondary|tertiary|unclassified|residential|living_street|service|pedestrian|footway|path|track|road|steps|cycleway)$\"];out geom tags;"
+        // body includes the way's ordered node IDs; geom adds coordinates for the same nodes.
+        val q = "[out:json][timeout:180];way($south,$west,$north,$east)[\"highway\"~\"^(primary|secondary|tertiary|unclassified|residential|living_street|service|pedestrian|footway|path|track|road|steps|cycleway)$\"];out body geom;"
         val arr = JSONObject(overpass(q, readSeconds = 60)).optJSONArray("elements") ?: return emptyList()
         return parseRoads(arr)
     }
@@ -471,7 +476,20 @@ class OpenStreetMap {
             if (pts.size < 2) continue
             val tags = e.optJSONObject("tags")
             val name = tags?.optString("name:en").orEmpty().ifBlank { tags?.optString("name").orEmpty() }.ifBlank { tags?.optString("ref").orEmpty() }
-            out.add(DownloadedRoad(name, pts, tags?.optString("highway").orEmpty(), tags?.optString("oneway") == "yes"))
+            val nodes = e.optJSONArray("nodes") ?: JSONArray()
+            val nodeIds = (0 until nodes.length()).map { nodes.optLong(it) }
+            val verified = nodeIds.size == pts.size && nodeIds.all { it > 0L }
+            val tagMap = buildMap {
+                tags?.keys()?.forEach { key -> put(key, tags.optString(key)) }
+            }
+            out.add(DownloadedRoad(
+                name, pts, tags?.optString("highway").orEmpty(),
+                tags?.optString("oneway") in setOf("yes", "1", "true"),
+                osmWayId = e.optLong("id").coerceAtLeast(0L),
+                nodeIds = if (verified) nodeIds else emptyList(),
+                nodeIdsVerified = verified,
+                tags = tagMap
+            ))
         }
         return out
     }

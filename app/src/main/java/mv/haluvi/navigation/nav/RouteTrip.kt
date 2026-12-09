@@ -129,7 +129,33 @@ class RouteTrip(private val context: Context) {
 
     private fun resetStop() { approached = false; minD = Double.MAX_VALUE; away = 0; slowCount = 0 }
 
+    @Volatile private var lastSayMs = 0L
+
+    /** True around a ride announcement (approaching a stop, or just spoken): Explore keeps quiet then. */
+    fun quietForExplore(): Boolean = active && (approached || SystemClock.elapsedRealtime() - lastSayMs < 8000)
+
+    /** "Jetty No. 5: ahead on your right, 300 meters." Straight line to your stop, from the way you travel when moving. */
+    fun whereIsTargetText(): String {
+        val t = targetStop ?: return "No ride."
+        val f = AppGraph.location.fix ?: return "Waiting for GPS."
+        val b = Geo.bearing(f.lat, f.lon, t.lat, t.lon)
+        val d = stopDistance(t, f.lat, f.lon)
+        val travel = f.bearing
+        if (travel != null && (f.speedMps ?: 0.0) >= 4.0) {
+            val rel = -Geo.headingDifference(travel, b)
+            val side = when {
+                kotlin.math.abs(rel) <= 20 -> "ahead"
+                kotlin.math.abs(rel) >= 160 -> "behind"
+                rel > 0 -> if (rel < 70) "ahead on your right" else "on your right"
+                else -> if (rel > -70) "ahead on your left" else "on your left"
+            }
+            return "${t.name}: $side, ${Phrases.distance(d)}. $stopsLeft stops left."
+        }
+        return "${t.name}: ${Phrases.where(AppGraph.compass.heading, b).removePrefix("at ")}, ${Phrases.distance(d)}. $stopsLeft stops left."
+    }
+
     private fun say(text: String, alert: Boolean = true) {
+        lastSayMs = SystemClock.elapsedRealtime()
         lastMessage = text
         AppGraph.speaker.speak(text, flush = false)
         if (alert) TripAlerts.alert(context, text)

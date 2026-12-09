@@ -87,6 +87,30 @@ object BuiltinMaps {
     }
 
     /** Places and roads of one atoll. */
+    /** Pedestrian crossings of one atoll ([lat, lon, type]), read once and kept in memory. */
+    private val crossingCache = java.util.concurrent.ConcurrentHashMap<String, List<Crossing>>()
+
+    data class Crossing(val lat: Double, val lon: Double, val type: String)
+
+    fun crossings(atollCode: String): List<Crossing> = crossingCache.getOrPut(atollCode) {
+        runCatching {
+            val arr = JSONObject(readText(atollCode)).optJSONArray("crossings") ?: return@runCatching emptyList<Crossing>()
+            (0 until arr.length()).mapNotNull { i ->
+                val c = arr.optJSONArray(i) ?: return@mapNotNull null
+                Crossing(c.getDouble(0), c.getDouble(1), c.optString(2, "crossing"))
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private val crossingLoading = java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap<String, Boolean>())
+
+    /** Crossings when already read; otherwise starts reading them in the background and returns null. */
+    fun crossingsReady(atollCode: String): List<Crossing>? {
+        crossingCache[atollCode]?.let { return it }
+        if (crossingLoading.add(atollCode)) Thread { runCatching { crossings(atollCode) } }.start()
+        return null
+    }
+
     fun load(atollCode: String): Pair<List<OpenStreetMap.MapPlace>, List<DownloadedRoad>> {
         val text = try { readText(atollCode) } catch (e: Exception) { lastError = "file not found or unreadable (${e.javaClass.simpleName})"; throw e }
         val o = try { JSONObject(text) } catch (e: Exception) { lastError = "file damaged"; throw e }

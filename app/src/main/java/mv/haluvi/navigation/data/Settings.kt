@@ -54,7 +54,10 @@ class Settings(context: Context) {
     var exploreMine by bool("exploreMine", true)
     var exploreFood by bool("exploreFood", true)
     var exploreShops by bool("exploreShops", true)
-    var exploreOther by bool("exploreOther", false)
+    var exploreOther by bool("exploreOther", true)
+    var exploreHotels by bool("exploreHotels", true)
+    /** House names (Moonimaage, Daisy Villa ...): many, so off by default. */
+    var exploreHouses by bool("exploreHouses", false)
     var routeType by string("routeType", "bus")
     var routeFilterBus by string("routeFilterBus", "all")
     var routeFilterFerry by string("routeFilterFerry", "all")
@@ -65,6 +68,10 @@ class Settings(context: Context) {
     var islandAlertsOn by bool("islandAlertsOn", false)
     /** Island trips: false = sea (ferry, boat), true = air (plane, seaplane). */
     var islandTravelAir by bool("islandTravelAir", false)
+    /** Allow background geographical updates on metered mobile connections. Wi-Fi only by default. */
+    var geoDataMobileDownloads by bool("geoDataMobileDownloads", false)
+    /** One-time proximity announcements for verified official marine features during sea travel. */
+    var marineFeatureAnnouncementsOn by bool("marineFeatureAnnouncementsOn", true)
     /** Places "From": saved place id, or empty for my GPS location. */
     var placeFromId by string("placeFromId", "")
     /** Islands "From": island key, or empty for the GPS island. */

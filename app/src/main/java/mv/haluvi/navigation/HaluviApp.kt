@@ -37,6 +37,7 @@ object AppGraph {
     lateinit var nav: NavigationEngine; private set
     lateinit var explore: ExploreEngine; private set
     lateinit var islandWatcher: IslandWatcher; private set
+    lateinit var seaFeatureWatcher: mv.haluvi.navigation.nav.SeaFeatureWatcher; private set
     lateinit var routes: mv.haluvi.navigation.data.TripRoutes; private set
     lateinit var busRoutes: mv.haluvi.navigation.data.BusRoutes; private set
     lateinit var routeTrip: mv.haluvi.navigation.nav.RouteTrip; private set
@@ -49,6 +50,8 @@ object AppGraph {
      * Then voice and vibration are quiet, unless "Voice and vibration in the background" is on.
      */
     @Volatile var leftApp = false
+    /** Explore was turned on from a navigation or ride screen (it then stops with the trip). */
+    @Volatile var exploreByTrip = false
     /** True when Haluvi may speak or vibrate now (on screen, phone locked with Haluvi open, or allowed in the background). */
     val feedbackAllowed: Boolean get() = uiVisible || !leftApp || (::settings.isInitialized && settings.backgroundFeedback)
 
@@ -75,8 +78,23 @@ object AppGraph {
         busRoutes = mv.haluvi.navigation.data.BusRoutes(java.io.File(app.filesDir, "bus_routes.json"))
         routeTrip = mv.haluvi.navigation.nav.RouteTrip(app)
         routeRecorder = mv.haluvi.navigation.nav.RouteRecorder(app)
+        seaFeatureWatcher = mv.haluvi.navigation.nav.SeaFeatureWatcher(app, settings, location, speaker,
+            { fix -> islandWatcher.atSea(fix) }) {
+            settings.marineFeatureAnnouncementsOn && (nav.target?.kind == mv.haluvi.navigation.nav.NavKind.ISLAND ||
+                routeTrip.active || settings.islandAlertsOn || (explore.active && settings.islandStopAnnouncementsOn))
+        }
         location.addListener { f -> mv.haluvi.navigation.nav.RoadDetector.onFix(f) }
         location.addListener { f -> runCatching { mv.haluvi.navigation.nav.AirMode.onFix(f) } }
+        location.addListener { f -> runCatching { mv.haluvi.navigation.nav.CrossingWatcher.onFix(f) } }
+        // Explore turned on from a trip screen stops by itself when that trip ends (stopped or arrived).
+        val endExploreWithTrip: () -> Unit = {
+            if (exploreByTrip && !nav.isActive && !routeTrip.active) {
+                exploreByTrip = false
+                if (explore.active) explore.stop()
+            }
+        }
+        nav.addListener(endExploreWithTrip)
+        routeTrip.addListener(endExploreWithTrip)
         // Joined islands (one outline for two islands): address first, then the learned dividing line.
         shapes.joinedResolver = { group, lat, lon -> mv.haluvi.navigation.nav.JoinedIslands.byLine(group, lat, lon) }
         store.knownIsland = { key -> islands.byKey(key) ?: shapes.extras.firstOrNull { it.key == key } }

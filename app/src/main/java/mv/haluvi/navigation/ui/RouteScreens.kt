@@ -207,12 +207,44 @@ class RouteTripScreen : Screen() {
             androidx.core.view.ViewCompat.replaceAccessibilityAction(c, androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_CLICK, "hear again", null)
         }
         progress = ui.info(progressText())
-        ui.button("Back to routes") { host.back() }
+        // The same two rows as place and island navigation.
+        val g = AppGraph
+        val target = trip.targetStop?.name ?: "my stop"
+        val shortName = if (target.length > 25) target.take(24).trimEnd() + "…" else target
         bar.row(
-            "More" to { host.show { ChoiceScreen("More", r.name, moreOptions()) } },
-            "Stop ride" to { trip.stop(); rebuild() }
+            "What's around me" to { host.show { AroundMeScreen() } },
+            "Where is $shortName?" to { host.speak(trip.whereIsTargetText()) },
+            "Background: ${if (g.settings.backgroundFeedback) "On" else "Off"}" to {
+                g.settings.backgroundFeedback = !g.settings.backgroundFeedback
+                host.say(if (g.settings.backgroundFeedback) "Background on" else "Background off"); rebuild()
+            }
+        ).getOrNull(1)?.contentDescription = "Where is $target?"
+        bar.row(
+            "Stops" to { host.show { ChoiceScreen("Stops of ${r.name}", progressText(), stopsList() + moreOptions()) } },
+            "Where am I" to { whereAmI(host) },
+            "Explore: ${if (g.explore.active) "On" else "Off"}" to {
+                if (!host.hasLocationPermission()) host.requestPermissionsIfNeeded()
+                else {
+                    g.explore.toggle(); g.exploreByTrip = g.explore.active
+                    host.say(if (g.explore.active) "Explore on" else "Explore off"); rebuild()
+                }
+            },
+            "Stop" to { trip.stop(); rebuild() }
         )
         return root
+    }
+
+    /** The stops still ahead, in order, with their distance (tap to hear it). */
+    private fun stopsList(): List<Pair<String, () -> Unit>> {
+        val trip = AppGraph.routeTrip
+        val r = trip.route ?: return emptyList()
+        val f = AppGraph.location.fix
+        return (trip.nextIndex..trip.targetIndex).mapNotNull { i ->
+            val s = r.stops.getOrNull(i) ?: return@mapNotNull null
+            val d = f?.let { ", " + Phrases.distance(stopDistance(s, it.lat, it.lon)) } ?: ""
+            val label = "${i - trip.nextIndex + 1}. ${s.name}$d" + if (i == trip.targetIndex) ", your stop" else ""
+            label to { host.speak(label) }
+        }
     }
 
     /** "Next stop: Jetty No. 5, 300 meters." */
@@ -238,12 +270,6 @@ class RouteTripScreen : Screen() {
     private fun moreOptions(): List<Pair<String, () -> Unit>> {
         val trip = AppGraph.routeTrip
         val opts = ArrayList<Pair<String, () -> Unit>>()
-        opts.add("Where am I" to { whereAmI(host) })
-        val s = AppGraph.settings
-        opts.add("Background: ${if (s.backgroundFeedback) "On" else "Off"}. Switch" to {
-            s.backgroundFeedback = !s.backgroundFeedback
-            host.say(if (s.backgroundFeedback) "Background on" else "Background off"); host.back()
-        })
         opts.add("Last announcement" to { host.speak(trip.lastMessage.ifBlank { "Nothing yet." }) })
         val bus = trip.busRouteId?.let { AppGraph.busRoutes.byId(it) }
         if (bus != null && !bus.isFerry) {

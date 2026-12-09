@@ -88,6 +88,16 @@ class MainActivity : Activity() {
         AppGraph.uiVisible = true
         AppGraph.location.setInterval(1000L)
         AppGraph.location.acquire()
+        // Refresh the separate official island layer on a validated Wi-Fi connection by default.
+        // A user can opt in to mobile data in Navigation settings. Existing OSM and saved data are untouched.
+        if (mv.haluvi.navigation.data.GeoDataAutoUpdate.canUseNetwork(
+                applicationContext, AppGraph.settings.geoDataMobileDownloads
+            )) {
+            scope.launch(Dispatchers.IO) {
+                runCatching { mv.haluvi.navigation.data.OneMapIslandLayer.ensureFresh(applicationContext) }
+                runCatching { mv.haluvi.navigation.data.OneMapMarineLayer.ensureFresh(applicationContext) }
+            }
+        }
         AppGraph.compass.acquire()
         main.post(second)
         updateKeepScreenOn()

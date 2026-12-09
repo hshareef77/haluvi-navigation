@@ -10,7 +10,6 @@ ASSETS = os.path.join(ROOT, "app", "src", "main", "assets")
 OUT = os.path.join(ASSETS, "osm")
 PBF_URL = "https://download.geofabrik.de/asia/maldives-latest.osm.pbf"
 ROAD_RE = re.compile(r"^(primary|secondary|tertiary|unclassified|residential|living_street|service|pedestrian|footway|path|track|road|steps|cycleway)$")
-KEEP_ROAD_TAGS = {"name", "name:en", "ref", "highway", "oneway"}
 
 
 def is_place(t):
@@ -24,10 +23,18 @@ def is_place(t):
 class Collector(osmium.SimpleHandler):
     def __init__(self):
         super().__init__()
-        self.places, self.roads = [], []
+        self.places, self.roads, self.crossings = [], [], []
 
     def node(self, n):
         t = {tag.k: tag.v for tag in n.tags}
+        # Pedestrian crossings: [lat, lon, type] with type marked, signals, unmarked or crossing.
+        if t and n.location.valid() and (t.get("highway") == "crossing" or t.get("railway") == "crossing" or
+                                        (t.get("crossing") and t.get("highway") in (None, "crossing", "traffic_signals"))):
+            c = t.get("crossing", "")
+            kind = ("signals" if c == "traffic_signals" or t.get("crossing_ref") in ("pelican", "toucan", "puffin") or t.get("highway") == "traffic_signals"
+                    else "marked" if c in ("marked", "zebra", "uncontrolled") or t.get("crossing:markings") not in (None, "no")
+                    else "unmarked" if c in ("unmarked", "informal") else "crossing")
+            self.crossings.append([round(n.location.lat, 7), round(n.location.lon, 7), kind])
         if t and is_place(t) and n.location.valid():
             self.places.append({"lat": round(n.location.lat, 7), "lon": round(n.location.lon, 7), "tags": t})
 
@@ -44,7 +51,11 @@ class Collector(osmium.SimpleHandler):
             lon = (min(p[1] for p in pts) + max(p[1] for p in pts)) / 2
             self.places.append({"lat": round(lat, 7), "lon": round(lon, 7), "tags": t})
         if ROAD_RE.match(t.get("highway", "")):
-            self.roads.append({"tags": {k: v for k, v in t.items() if k in KEEP_ROAD_TAGS},
+            self.roads.append({"id": int(w.id), "nodes": [int(nd.ref) for nd in w.nodes],
+                               "nodeIdsVerified": len(pts) == len(w.nodes),
+                               # Retain every original tag, including pedestrian access,
+                               # surface, crossing and barrier information.
+                               "tags": t,
                                "geometry": [{"lat": round(a, 7), "lon": round(b, 7)} for a, b in pts]})
 
 
@@ -87,12 +98,15 @@ def main():
         s, w, n, e = s - pad, w - pad, n + pad, e + pad
         inside = lambda lat, lon: s <= lat <= n and w <= lon <= e
         places = [p for p in c.places if inside(p["lat"], p["lon"])]
+        crossings = [x for x in c.crossings if inside(x[0], x[1])]
         roads = [r for r in c.roads if any(inside(g["lat"], g["lon"]) for g in r["geometry"])]
         path = os.path.join(OUT, code + ".json.gz")
         with gzip.open(path, "wt", encoding="utf-8") as f:
-            json.dump({"date": index["date"], "places": places, "roads": roads}, f, separators=(",", ":"), ensure_ascii=False)
+            json.dump({"date": index["date"], "places": places, "roads": roads, "crossings": crossings}, f, separators=(",", ":"), ensure_ascii=False)
         sha = hashlib.sha256(open(path, "rb").read()).hexdigest()
-        index["atolls"][code] = {"places": len(places), "roads": len(roads), "bytes": os.path.getsize(path), "sha256": sha}
+        index["atolls"][code] = {"places": len(places), "roads": len(roads), "crossings": len(crossings),
+                                 "crossingTypes": {k: sum(1 for x in crossings if x[2] == k) for k in ("marked", "signals", "unmarked", "crossing")},
+                                 "bytes": os.path.getsize(path), "sha256": sha}
         print(code, a["fullname"], len(places), "places", len(roads), "roads", os.path.getsize(path), "bytes", flush=True)
     # Bus routes (OpenStreetMap route relations) with their stops in order.
     try:
