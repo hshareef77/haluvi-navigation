@@ -45,6 +45,8 @@ object IslandShapeDownloader {
             if (failedAtolls.isEmpty() && notYet.isEmpty()) parts.add("All atolls downloaded.")
             if (extras > 0) parts.add("$extras other named islands, such as resorts.")
             val marine = runCatching { mv.haluvi.navigation.data.OneMapMarineLayer.status(AppGraph.appContext) }.getOrDefault(emptyList())
+            val admin = runCatching { mv.haluvi.navigation.data.AdministrativeAtollLayer.status(AppGraph.appContext) }.getOrNull()
+            if (admin != null && admin.count > 0) parts.add("${admin.count} administrative boundary areas saved.")
             if (marine.isNotEmpty()) parts.add("Official sea data saved: " + marine.joinToString { "${it.count} ${it.category.lowercase()} features" } + ".")
             return parts.joinToString(" ")
         }
@@ -89,6 +91,10 @@ object IslandShapeDownloader {
             } catch (_: Exception) {
                 onProgress("Official marine data unavailable; keeping existing marine data.")
             }
+            try {
+                mv.haluvi.navigation.data.AdministrativeAtollLayer.ensureFresh(g.appContext, force = true) { onProgress(it) }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (_: Exception) { onProgress("Administrative atoll boundaries unavailable; existing data is kept.") }
             val todo = g.islands.atolls.filter { a -> full || a.code !in g.shapes.atollsDone || a.islands.any { !g.shapes.has(it.key) && it.key !in g.shapes.notOnMap } }
             if (todo.isEmpty()) onProgress("Everything is already downloaded.")
             for ((i, atoll) in todo.withIndex()) {

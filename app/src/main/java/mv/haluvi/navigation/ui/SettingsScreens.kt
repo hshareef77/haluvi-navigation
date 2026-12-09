@@ -113,7 +113,7 @@ class NavigationSettingsScreen : Screen() {
 
         ui.heading("Islands and alerts")
         toggle(ui, "Island stop announcements", { s.islandStopAnnouncementsOn }) { s.islandStopAnnouncementsOn = it }
-        toggle(ui, "Nearby sea feature announcements", { s.marineFeatureAnnouncementsOn }) { s.marineFeatureAnnouncementsOn = it }
+        toggle(ui, "Sea feature and atoll announcements", { s.marineFeatureAnnouncementsOn }) { s.marineFeatureAnnouncementsOn = it }
         islandAlertsToggle(this, ui)
         toggle(ui, "Download geographical data on mobile", { s.geoDataMobileDownloads }) { s.geoDataMobileDownloads = it }
         if (!s.geoDataMobileDownloads) ui.info("Automatic geographical downloads wait for Wi-Fi.")
