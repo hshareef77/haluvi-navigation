@@ -17,7 +17,7 @@ def is_place(t):
     return ("amenity" in t or "shop" in t or "tourism" in t or "healthcare" in t or
             ("leisure" in t and "name" in t) or ("office" in t and "name" in t) or
             t.get("man_made") == "pier" or "public_transport" in t or t.get("highway") == "bus_stop" or t.get("building") == "mosque" or
-            ("craft" in t and "name" in t) or t.get("aeroway") in ("aerodrome", "terminal") or "entrance" in t)
+            ("craft" in t and "name" in t) or t.get("aeroway") in ("aerodrome", "terminal"))
 
 
 class Collector(osmium.SimpleHandler):
@@ -35,7 +35,7 @@ class Collector(osmium.SimpleHandler):
                     else "marked" if c in ("marked", "zebra", "uncontrolled") or t.get("crossing:markings") not in (None, "no")
                     else "unmarked" if c in ("unmarked", "informal") else "crossing")
             self.crossings.append([round(n.location.lat, 7), round(n.location.lon, 7), kind])
-        if t and is_place(t) and n.location.valid():
+        if t and (is_place(t) or "entrance" in t) and n.location.valid():
             self.places.append({"lat": round(n.location.lat, 7), "lon": round(n.location.lon, 7), "tags": t})
 
     def way(self, w):
