@@ -7,7 +7,7 @@ data class LiveBus(val code: String, val number: String, val lat: Double, val lo
 data class BusArrival(val busCode: String, val stopCode: String, val stopName: String,
     val minutes: Int, val destination: String)
 data class LiveBusSnapshot(val buses: List<LiveBus>, val arrivals: List<BusArrival>,
-    val receivedAt: Long, val arrivalsAvailable: Boolean)
+    val receivedAt: Long, val arrivalsAvailable: Boolean, val arrivalsReceivedAt: Long = receivedAt)
 
 /** Pure response parsing. Never turn malformed data into an empty successful fleet. */
 object LiveBusParser {
@@ -82,6 +82,9 @@ object BusArrivalText {
         snapshot.arrivals.filter { it.busCode == busCode && it.stopCode == stopCode }.minByOrNull { it.minutes }
     fun next(snapshot: LiveBusSnapshot, busCode: String): BusArrival? =
         snapshot.arrivals.filter { it.busCode == busCode }.minByOrNull { it.minutes }
+    fun nextSummary(snapshot: LiveBusSnapshot, busCode: String): String? = next(snapshot, busCode)?.let {
+        "Next: ${it.stopName}, ${time(it.minutes).replaceFirstChar { c -> c.lowercase() }}."
+    }
     fun time(minutes: Int) = when (minutes) { 0 -> "Arriving"; 1 -> "About 1 minute"; else -> "About $minutes minutes" }
 }
 
@@ -99,4 +102,55 @@ class BusApproachAlerts {
         announced.add("$stopCode:${a.busCode}")
         return "Bus ${buses.getValue(a.busCode).number}. ${BusArrivalText.time(a.minutes)} at $stopName."
     }
+}
+
+/** Positions and arrival estimates are committed independently as soon as each response arrives.
+ * Estimate reception never refreshes the age of a bus position, or vice versa. */
+class LiveBusState {
+    private var positionData: LiveBusSnapshot? = null
+    private var arrivalRows = emptyList<BusArrival>()
+    private var arrivalTime: Long? = null
+    var positionFailed = false; private set
+    private var arrivalFailed = false
+    var revision = 0L; private set
+
+    fun acceptPositions(buses: List<LiveBus>, now: Long) {
+        positionData = LiveBusSnapshot(buses, emptyList(), now, false)
+        positionFailed = false
+        revision++
+    }
+    fun acceptArrivals(arrivals: List<BusArrival>, now: Long) {
+        arrivalRows = arrivals
+        arrivalTime = now
+        arrivalFailed = false
+        revision++
+    }
+    fun failPositions() { positionFailed = true; revision++ }
+    fun failArrivals() { arrivalFailed = true; revision++ }
+    fun positionsFresh(now: Long) = !positionFailed && positionData?.let {
+        now - it.receivedAt in 0L..MAX_AGE
+    } == true
+    fun arrivalsFresh(now: Long) = !arrivalFailed && arrivalTime?.let { now - it in 0L..MAX_AGE } == true
+    fun snapshot(now: Long): LiveBusSnapshot? {
+        val p = positionData ?: return null
+        val available = arrivalsFresh(now)
+        return p.copy(arrivals = if (available) arrivalRows else emptyList(),
+            arrivalsAvailable = available, arrivalsReceivedAt = arrivalTime ?: 0L)
+    }
+    companion object { const val MAX_AGE = 45_000L }
+}
+
+/** Start-to-start cadence. A slow request consumes part of the interval, not an extra interval.
+ * The caller provides inFlight separately so there is never an overlapping request or catch-up burst. */
+class BusPollSchedule {
+    var nextAt = 0L; private set
+    private var failures = 0
+    fun due(now: Long, inFlight: Boolean) = !inFlight && now >= nextAt
+    fun started(now: Long) { nextAt = now + INTERVAL }
+    fun succeeded() { failures = 0 }
+    fun failed(now: Long) {
+        failures = (failures + 1).coerceAtMost(4)
+        nextAt = maxOf(nextAt, now + INTERVAL * failures)
+    }
+    companion object { const val INTERVAL = 15_000L }
 }

@@ -92,4 +92,96 @@ class LiveBusDataTest {
         assertEquals("About 1 minute", BusArrivalText.time(1))
         assertEquals("About 3 minutes", BusArrivalText.time(3))
     }
+    @Test fun nextStopEstimateNeedsNoSelectedStop() {
+        val s = snapshot(arrivals = listOf(arrival(4)))
+        assertEquals("Next: Tow Yard, about 4 minutes.", BusArrivalText.nextSummary(s, "C1"))
+        assertEquals("Next: Tow Yard, arriving.", BusArrivalText.nextSummary(snapshot(arrivals = listOf(arrival(0))), "C1"))
+        assertNull(BusArrivalText.nextSummary(s, "OTHER"))
+    }
+    @Test fun positionsAreAvailableBeforeAnyEstimateResponse() {
+        val state = LiveBusState()
+        state.acceptPositions(listOf(bus), 1000)
+        val s = state.snapshot(1000)!!
+        assertEquals(listOf(bus), s.buses)
+        assertFalse(s.arrivalsAvailable)
+        assertTrue(state.positionsFresh(1000))
+        state.acceptArrivals(listOf(arrival()), 11000)
+        val updated = state.snapshot(11000)!!
+        assertEquals(1000L, updated.receivedAt)
+        assertEquals(11000L, updated.arrivalsReceivedAt)
+        assertEquals(2, BusArrivalText.next(updated, "C1")?.minutes)
+    }
+    @Test fun estimatesCanArriveBeforePositionsWithoutLosingThem() {
+        val state = LiveBusState()
+        state.acceptArrivals(listOf(arrival()), 1000)
+        assertNull(state.snapshot(1000))
+        state.acceptPositions(listOf(bus), 2000)
+        assertEquals(2, BusArrivalText.next(state.snapshot(2000)!!, "C1")?.minutes)
+    }
+    @Test fun positionResponseDoesNotRenewExpiredArrivalEstimates() {
+        val state = LiveBusState()
+        state.acceptArrivals(listOf(arrival()), 1000)
+        state.acceptPositions(listOf(bus), 50000)
+        val s = state.snapshot(50000)!!
+        assertTrue(state.positionsFresh(50000))
+        assertFalse(s.arrivalsAvailable)
+        assertTrue(s.arrivals.isEmpty())
+    }
+    @Test fun arrivalResponseDoesNotRenewOldBusCoordinates() {
+        val state = LiveBusState()
+        state.acceptPositions(listOf(bus), 1000)
+        state.acceptArrivals(listOf(arrival()), 50000)
+        assertFalse(state.positionsFresh(50000))
+        assertTrue(state.arrivalsFresh(50000))
+        assertEquals(1000L, state.snapshot(50000)!!.receivedAt)
+    }
+    @Test fun failedEstimatesLeavePositionsAvailable() {
+        val state = LiveBusState()
+        state.acceptPositions(listOf(bus), 1000)
+        state.acceptArrivals(listOf(arrival()), 1000)
+        state.failArrivals()
+        assertTrue(state.positionsFresh(2000))
+        assertEquals(listOf(bus), state.snapshot(2000)!!.buses)
+        assertFalse(state.snapshot(2000)!!.arrivalsAvailable)
+    }
+    @Test fun failedPositionsAreNotMadeFreshByArrivalSuccess() {
+        val state = LiveBusState()
+        state.acceptPositions(listOf(bus), 1000)
+        state.failPositions()
+        state.acceptArrivals(listOf(arrival()), 2000)
+        assertFalse(state.positionsFresh(2000))
+        state.acceptPositions(listOf(bus), 3000)
+        assertTrue(state.positionsFresh(3000))
+    }
+    @Test fun tenSecondRequestDoesNotTurnFifteenSecondPollingIntoTwentyFive() {
+        val schedule = BusPollSchedule()
+        schedule.started(0)
+        schedule.succeeded() // Response at 10 seconds does not move the deadline.
+        assertFalse(schedule.due(10000, false))
+        assertFalse(schedule.due(14999, false))
+        assertTrue(schedule.due(15000, false))
+        assertEquals(15000L, schedule.nextAt)
+    }
+    @Test fun overdueRequestNeverOverlapsOrAddsAnotherInterval() {
+        val schedule = BusPollSchedule()
+        schedule.started(0)
+        assertFalse(schedule.due(20000, true))
+        schedule.succeeded()
+        assertTrue(schedule.due(20000, false))
+        schedule.started(20000)
+        assertEquals(35000L, schedule.nextAt)
+        assertFalse(schedule.due(20000, false))
+    }
+    @Test fun eachFeedHasAnIndependentDeadlineAndBackoff() {
+        val position = BusPollSchedule(); val arrival = BusPollSchedule()
+        position.started(0); arrival.started(0)
+        arrival.failed(10000)
+        position.succeeded()
+        assertTrue(position.due(15000, false))
+        assertFalse(arrival.due(15000, false))
+        assertTrue(arrival.due(25000, false))
+        arrival.failed(26000)
+        assertEquals(56000L, arrival.nextAt)
+    }
+
 }

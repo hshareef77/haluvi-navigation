@@ -1,6 +1,8 @@
 package mv.haluvi.navigation.ui
 
 import android.os.SystemClock
+import android.os.Handler
+import android.os.Looper
 import android.view.View
 import android.widget.Button
 import android.widget.LinearLayout
@@ -31,14 +33,15 @@ class LiveBusSession(val route: BusRoute) {
     val client = RtlLiveBusClient()
     val motion = BusMotion()
     val approach = BusApproachAlerts()
-    var snapshot: LiveBusSnapshot? = null
-    var failed = false
+    val state = LiveBusState()
+    val positionSchedule = BusPollSchedule()
+    val arrivalSchedule = BusPollSchedule()
+    val snapshot: LiveBusSnapshot? get() = state.snapshot(SystemClock.elapsedRealtime())
+    val failed get() = state.positionFailed
+    var lastApproachAlertAt: Long? = null
     var alerts = false
     var chosenStop: BusStop? = null
-    var nextRefreshAt = 0L
-    var failures = 0
-
-    fun fresh(now: Long) = !failed && snapshot?.let { now - it.receivedAt in 0..45_000L } == true
+    fun fresh(now: Long) = state.positionsFresh(now)
     fun status(now: Long): String {
         val s = snapshot
         if (failed) return if (s == null) "Live buses unavailable. Try Refresh." else "Update unavailable. Previous positions shown."
@@ -46,7 +49,9 @@ class LiveBusSession(val route: BusRoute) {
         if (!fresh(now)) return "Previous positions shown. Refreshing…"
         val count = if (s.buses.isEmpty()) "No buses currently reported." else
             "${s.buses.size} ${if (s.buses.size == 1) "bus" else "buses"}."
-        return "$count Received just now." + if (s.arrivalsAvailable) "" else " Arrival times unavailable."
+        val seconds = ((now - s.receivedAt).coerceAtLeast(0) / 1000)
+        val received = if (seconds < 5) "Received just now." else "Received $seconds seconds ago."
+        return "$count $received" + if (s.arrivalsAvailable) "" else " Arrival times unavailable."
     }
     fun position(bus: LiveBus): String {
         val nearest = route.stops.minByOrNull { Geo.distance(bus.lat, bus.lon, it.lat, it.lon) }
@@ -58,16 +63,16 @@ class LiveBusSession(val route: BusRoute) {
             "About $d from ${nearest.name}."
         }
     }
-    fun label(bus: LiveBus): String {
+    fun label(bus: LiveBus, details: Boolean = false): String {
         val s = snapshot ?: return "Bus ${bus.number}."
         if (!fresh(SystemClock.elapsedRealtime())) return "Bus ${bus.number}. Previous position. ${position(bus)}"
         val next = BusArrivalText.next(s, bus.code)
-        val direction = next?.destination?.takeIf { it.isNotBlank() }?.let { "Towards $it. " } ?: ""
-        val arrival = chosenStop?.let { stop -> BusArrivalText.atStop(s, bus.code, stop.code)?.let {
+        val direction = if (details) next?.destination?.takeIf { it.isNotBlank() }?.let { "Towards $it. " } ?: "" else ""
+        val arrival = chosenStop?.takeUnless { it.code == next?.stopCode }?.let { stop -> BusArrivalText.atStop(s, bus.code, stop.code)?.let {
             " ${BusArrivalText.time(it.minutes)} at ${stop.name}."
         } } ?: ""
         return "Bus ${bus.number}. $direction${position(bus)}" +
-            (next?.let { " Next: ${it.stopName}." } ?: "") + arrival
+            (BusArrivalText.nextSummary(s, bus.code)?.let { " $it" } ?: "") + arrival
     }
     fun receivedText(now: Long): String {
         val s = snapshot ?: return "Not received yet."
@@ -81,17 +86,30 @@ class LiveBusSession(val route: BusRoute) {
 /** Poll from the activity's visible-screen tick. No background tracking or GPS permission required.
  * Each response changes existing views in place; it never calls host.rebuild(). */
 abstract class LiveBusScreen(protected val session: LiveBusSession) : Screen() {
-    private var request: Job? = null
-    private var pendingManual = false
+    private var positionRequest: Job? = null
+    private var arrivalRequest: Job? = null
+    private var positionToken: Any? = null
+    private var arrivalToken: Any? = null
+    private val wakeHandler = Handler(Looper.getMainLooper())
+    private val wake = Runnable { onSecond() }
     protected lateinit var status: TextView
     protected lateinit var refresh: Button
     protected lateinit var alertSwitch: Switch
     private var settingSwitch = false
     private var lastRenderFresh = false
+    private var lastArrivalsFresh = false
+    private var lastRevision = -1L
+    private var lastAgeBucket = -1L
 
     protected fun controls(ui: UiBuilder) {
         status = ui.info(session.status(SystemClock.elapsedRealtime())).apply { quiet() }
-        refresh = ui.button("Refresh") { requestRefresh(manual = true) }
+        refresh = ui.button("Refresh") {
+            if (isCurrentVisible()) {
+                startPositions(manual = true)
+                startArrivals()
+                planNextWake()
+            }
+        }
         alertSwitch = Switch(host).apply {
             text = "Alerts"
             textSize = 18f
@@ -107,7 +125,7 @@ abstract class LiveBusScreen(protected val session: LiveBusSession) : Screen() {
                         chooseStop(enableAlerts = true)
                     } else {
                         session.alerts = checked
-                        session.approach.reset()
+                        session.approach.reset(); session.lastApproachAlertAt = null
                     }
                 }
             }
@@ -125,59 +143,132 @@ abstract class LiveBusScreen(protected val session: LiveBusSession) : Screen() {
         host.show { ChoiceScreen("Choose a stop", null, stops.map { stop ->
             stop.name to {
                 session.chosenStop = stop
-                session.approach.reset()
+                session.approach.reset(); session.lastApproachAlertAt = null
                 if (enableAlerts) session.alerts = true
                 host.backTo(self)
             }
         }) }
     }
 
+    /** Starts the first check as soon as the view is attached; no extra one-second tick wait. */
+    protected fun ready(view: View) { view.post { if (isCurrentVisible()) onSecond() } }
+
     override fun onSecond() {
+        if (!isCurrentVisible()) return
         val now = SystemClock.elapsedRealtime()
-        val fresh = session.fresh(now)
-        if (fresh != lastRenderFresh) { render(); lastRenderFresh = fresh }
-        if (request?.isActive != true && now >= session.nextRefreshAt) requestRefresh()
+        if (session.state.revision != lastRevision || session.fresh(now) != lastRenderFresh ||
+            session.state.arrivalsFresh(now) != lastArrivalsFresh || now / 15_000L != lastAgeBucket) renderCurrent()
+        if (session.positionSchedule.due(now, positionRequest?.isActive == true)) startPositions()
+        if (session.arrivalSchedule.due(now, arrivalRequest?.isActive == true)) startArrivals()
+        updateRefreshButton()
+        planNextWake()
     }
 
-    private fun requestRefresh(manual: Boolean = false) {
-        if (request?.isActive == true || !AppGraph.uiVisible) return
-        pendingManual = manual
-        // Keep Refresh focusable, including while loading; rapid taps do not start more requests.
-        refresh.setIfChanged("Refreshing…")
-        request = host.scope.launch {
+    private fun renderCurrent() {
+        if (!isCurrentVisible()) return
+        render()
+        val now = SystemClock.elapsedRealtime()
+        lastRevision = session.state.revision
+        lastRenderFresh = session.fresh(now)
+        lastArrivalsFresh = session.state.arrivalsFresh(now)
+        lastAgeBucket = now / 15_000L
+    }
+
+    private fun startPositions(manual: Boolean = false) {
+        if (!isCurrentVisible() || positionRequest?.isActive == true) return
+        val token = Any(); positionToken = token
+        session.positionSchedule.started(SystemClock.elapsedRealtime())
+        positionRequest = host.scope.launch {
             try {
-                val data = session.client.fetch(session.routeCode, SystemClock::elapsedRealtime)
-                session.snapshot = data
-                session.motion.update(data)
-                session.failed = false
-                session.failures = 0
-                session.nextRefreshAt = SystemClock.elapsedRealtime() + 15_000L
-                if (isCurrentVisible()) {
-                    render()
-                    val stop = session.chosenStop
-                    if (session.alerts && stop != null && session.fresh(SystemClock.elapsedRealtime())) {
-                        session.approach.next(data, stop.code, stop.name)?.let { host.speak(it) }
-                    } else if (pendingManual) host.say(if (data.buses.isEmpty()) "No buses currently reported." else "Updated.")
-                }
+                val buses = session.client.positions(session.routeCode)
+                val now = SystemClock.elapsedRealtime()
+                // Commit and render now. No wait for an estimate response.
+                session.state.acceptPositions(buses, now)
+                session.snapshot?.let { session.motion.update(it) }
+                session.positionSchedule.succeeded()
+                renderCurrent()
+                announceApproach()
+                if (manual && isCurrentVisible() && !session.alerts)
+                    host.say(if (buses.isEmpty()) "No buses currently reported." else "Updated.")
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) {
-                session.failed = true
-                session.failures = (session.failures + 1).coerceAtMost(4)
-                session.nextRefreshAt = SystemClock.elapsedRealtime() + (15_000L * session.failures)
-                if (isCurrentVisible()) {
-                    render()
-                    if (pendingManual) host.say("Live buses unavailable. Try again.")
-                }
+                session.state.failPositions()
+                session.positionSchedule.failed(SystemClock.elapsedRealtime())
+                renderCurrent()
+                if (manual && isCurrentVisible()) host.say("Live buses unavailable. Try again.")
             } finally {
-                pendingManual = false
-                if (isCurrentVisible()) refresh.setIfChanged("Refresh")
+                if (positionToken === token) {
+                    positionRequest = null
+                    if (isCurrentVisible()) { updateRefreshButton(); planNextWake() }
+                }
             }
         }
+        updateRefreshButton()
+    }
+
+    private fun startArrivals() {
+        if (!isCurrentVisible() || arrivalRequest?.isActive == true) return
+        val token = Any(); arrivalToken = token
+        session.arrivalSchedule.started(SystemClock.elapsedRealtime())
+        arrivalRequest = host.scope.launch {
+            try {
+                val estimates = session.client.arrivals(session.routeCode)
+                session.state.acceptArrivals(estimates, SystemClock.elapsedRealtime())
+                session.arrivalSchedule.succeeded()
+                renderCurrent()
+                announceApproach()
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) {
+                session.state.failArrivals()
+                session.arrivalSchedule.failed(SystemClock.elapsedRealtime())
+                renderCurrent()
+            } finally {
+                if (arrivalToken === token) {
+                    arrivalRequest = null
+                    if (isCurrentVisible()) { updateRefreshButton(); planNextWake() }
+                }
+            }
+        }
+        updateRefreshButton()
+    }
+
+    private fun announceApproach() {
+        if (!isCurrentVisible() || !session.alerts) return
+        val now = SystemClock.elapsedRealtime()
+        if (!session.fresh(now) || !session.state.arrivalsFresh(now)) return
+        if (session.lastApproachAlertAt?.let { now - it < 15_000L } == true) return
+        val stop = session.chosenStop ?: return
+        val data = session.snapshot ?: return
+        session.approach.next(data, stop.code, stop.name)?.let {
+            session.lastApproachAlertAt = now
+            host.speak(it)
+        }
+    }
+
+    private fun updateRefreshButton() {
+        refresh.setIfChanged(if (positionRequest?.isActive == true || arrivalRequest?.isActive == true)
+            "Refreshing…" else "Refresh")
+    }
+
+    /** Wake at the actual deadline, not a full interval after a response or after the UI tick. */
+    private fun planNextWake() {
+        wakeHandler.removeCallbacks(wake)
+        if (!isCurrentVisible()) return
+        val due = listOfNotNull(
+            session.positionSchedule.nextAt.takeUnless { positionRequest?.isActive == true },
+            session.arrivalSchedule.nextAt.takeUnless { arrivalRequest?.isActive == true }
+        ).minOrNull() ?: return
+        wakeHandler.postDelayed(wake, (due - SystemClock.elapsedRealtime()).coerceAtLeast(1L))
     }
 
     private fun isCurrentVisible() = AppGraph.uiVisible && host.currentScreen() === this
     protected abstract fun render()
-    override fun onDispose() { request?.cancel(); request = null }
+    override fun onDispose() {
+        wakeHandler.removeCallbacks(wake)
+        positionToken = null; arrivalToken = null
+        positionRequest?.cancel(); arrivalRequest?.cancel()
+        positionRequest = null; arrivalRequest = null
+    }
 }
 
 class LiveBusRouteScreen(private val routeId: String) : Screen() {
@@ -213,6 +304,7 @@ class RouteBusListScreen(session: LiveBusSession) : LiveBusScreen(session) {
         ui.info("Live data: RTL. Positions may be delayed.")
         ui.button("Back to route") { host.back() }
         render()
+        ready(view)
         return view
     }
 
@@ -253,6 +345,7 @@ class LiveBusDetailScreen(session: LiveBusSession, private val code: String) : L
         ui.info("Live data: RTL. Positions may be delayed.")
         ui.button("Back to live buses") { host.back() }
         render()
+        ready(view)
         return view
     }
     override fun render() {
@@ -260,7 +353,7 @@ class LiveBusDetailScreen(session: LiveBusSession, private val code: String) : L
         val snapshot = session.snapshot
         val bus = snapshot?.buses?.firstOrNull { it.code == code }
         status.setIfChanged(session.status(now))
-        detail.setIfChanged(if (bus == null) "This bus is no longer reported." else session.label(bus) +
+        detail.setIfChanged(if (bus == null) "This bus is no longer reported." else session.label(bus, details = true) +
             if (session.fresh(now) && session.motion.moving(code)) " Position changing." else "")
         val stop = session.chosenStop
         choose.setIfChanged(stop?.let { "Change arrival stop: ${it.name}" } ?: "Choose a stop")

@@ -27,7 +27,8 @@ It replaces the earlier Android Lua "Navigating Assistant" app and keeps all of 
   - Island alerts in background: announcements and notifications at sea without opening the app.
 - **Routes** (bus, ferry or both): stops in order, each a place or an island (islands use their outline).
   - **Live buses** inside each RTL bus route: view buses before travelling, open a bus for its reported
-    position and next stop, and choose an arrival stop. Updates run about every 15 seconds while the screen
+    position, next reported stop and RTL arrival estimate without choosing a stop. Choose another arrival stop if needed.
+    Positions and estimates update independently as each response arrives, on separate 15-second start-to-start schedules while the screen
     is visible, with retry backoff when unavailable. Stable controls retain screen-reader focus. Optional
     approaching alerts default to off. Live data is credited to RTL and requires internet; location permission
     is not needed for checking a route. Unchanged coordinates are never described as a stopped bus. Receipt
