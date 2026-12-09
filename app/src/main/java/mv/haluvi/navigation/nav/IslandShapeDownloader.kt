@@ -45,6 +45,8 @@ object IslandShapeDownloader {
             if (failedAtolls.isEmpty() && notYet.isEmpty()) parts.add("All atolls downloaded.")
             if (extras > 0) parts.add("$extras other named islands, such as resorts.")
             val marine = runCatching { mv.haluvi.navigation.data.OneMapMarineLayer.status(AppGraph.appContext) }.getOrDefault(emptyList())
+            val admin = runCatching { mv.haluvi.navigation.data.AdministrativeAtollLayer.status(AppGraph.appContext) }.getOrNull()
+            if (admin != null && admin.count > 0) parts.add("${admin.count} administrative atoll boundaries saved.")
             if (marine.isNotEmpty()) parts.add("Official sea data saved: " + marine.joinToString { "${it.count} ${it.category.lowercase()} features" } + ".")
             return parts.joinToString(" ")
         }
