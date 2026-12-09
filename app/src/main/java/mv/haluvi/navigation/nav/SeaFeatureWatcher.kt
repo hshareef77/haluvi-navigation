@@ -73,7 +73,7 @@ class SeaFeatureWatcher(
         if (!hasAtollFix) {
             currentAtoll = candidate; hasAtollFix = true
             candidate?.let {
-                speaker.speak("You are in ${it.name} administrative atoll.", flush = false)
+                speaker.speak("You are in ${it.name} administrative area.", flush = false)
                 lastAnnouncementAt = SystemClock.elapsedRealtime()
             }
             return
