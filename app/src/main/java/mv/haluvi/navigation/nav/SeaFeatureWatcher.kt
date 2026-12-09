@@ -40,15 +40,16 @@ class SeaFeatureWatcher(
         updateAdministrativeAtoll(fix)
         if (fix.ageMs > 7_000 || fix.accuracy > 35 || fix.speedMps.orZero() < 1.5 || fix.bearing == null) return
         val nearby = OneMapMarineLayer.nearby(context, fix.lat, fix.lon, 1_200.0)
-        val keep = nearby.mapTo(hashSetOf()) { it.first.sourceId }
+        val keep = nearby.mapTo(hashSetOf()) { it.feature.sourceId }
         visits.keys.retainAll(keep)
-        for ((feature, distance) in nearby) {
-            val bearing = Geo.bearing(fix.lat, fix.lon, feature.center.lat, feature.center.lon)
-            if (Geo.angleBetween(fix.bearing, bearing) > 35.0) continue
+        for (hit in nearby) {
+            val feature = hit.feature
+            val bearing = Geo.bearing(fix.lat, fix.lon, hit.nearestPoint.lat, hit.nearestPoint.lon)
+            if (!hit.containsPosition && Geo.angleBetween(fix.bearing, bearing) > 35.0) continue
             val visit = visits.getOrPut(feature.sourceId) { Visit() }
-            val wasApproaching = visit.lastDistance != Double.MAX_VALUE && visit.lastDistance - distance >= 15.0
-            visit.lastDistance = distance
-            if (visit.announced || !(distance <= 450.0 || wasApproaching)) continue
+            val wasApproaching = visit.lastDistance != Double.MAX_VALUE && visit.lastDistance - hit.distanceMeters >= 15.0
+            visit.lastDistance = hit.distanceMeters
+            if (visit.announced || !(hit.distanceMeters <= 450.0 || wasApproaching)) continue
             if (SystemClock.elapsedRealtime() - lastAnnouncementAt < 45_000) return
             val label = listOf(feature.category, feature.name).filter(String::isNotBlank).joinToString(" ")
             val relative = when {
@@ -56,8 +57,9 @@ class SeaFeatureWatcher(
                 Geo.headingDifference(fix.bearing, bearing) < -20.0 -> "on your right"
                 else -> "ahead"
             }
-            val confidence = if (feature.centerApproximate) "Approximate location: " else ""
-            speaker.speak("$confidence$label, $relative, about ${Phrases.distance(distance)}.", flush = false)
+            val message = if (hit.containsPosition) "$label area around you." else
+                "$label, $relative, about ${Phrases.distance(hit.distanceMeters)}."
+            speaker.speak(message, flush = false)
             visit.announced = true
             lastAnnouncementAt = SystemClock.elapsedRealtime()
             return

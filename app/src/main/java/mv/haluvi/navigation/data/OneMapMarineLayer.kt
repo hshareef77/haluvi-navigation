@@ -35,7 +35,14 @@ internal object OneMapMarineLayer {
         val areaHectares: Double?,
         val geometry: List<List<LatLon>>,
         val updatedAt: Long
-    )
+    ) {
+        val south: Double = geometry.minOf { it.minOf(LatLon::lat) }
+        val north: Double = geometry.maxOf { it.maxOf(LatLon::lat) }
+        val west: Double = geometry.minOf { it.minOf(LatLon::lon) }
+        val east: Double = geometry.maxOf { it.maxOf(LatLon::lon) }
+    }
+    data class Proximity(val feature: Feature, val distanceMeters: Double, val nearestPoint: LatLon,
+                         val containsPosition: Boolean)
     data class LayerStatus(val category: String, val count: Int, val updatedAt: Long, val sha256: String)
 
     private data class Source(val service: String, val category: String, val fields: String)
@@ -53,13 +60,51 @@ internal object OneMapMarineLayer {
 
     fun status(context: Context): List<LayerStatus> { load(context); return sources.mapNotNull { statuses[it.service] } }
 
-    fun nearby(context: Context, lat: Double, lon: Double, radiusMeters: Double): List<Pair<Feature, Double>> {
+    fun nearby(context: Context, lat: Double, lon: Double, radiusMeters: Double): List<Proximity> {
         load(context)
-        val origin = LatLon(lat, lon)
+        val latSlack = radiusMeters / 110_540.0
+        val lonSlack = radiusMeters / (111_320.0 * kotlin.math.cos(Math.toRadians(lat)).coerceAtLeast(0.1))
         return allFeatures.mapNotNull { feature ->
-            val distance = Geo.distance(lat, lon, feature.center.lat, feature.center.lon)
-            if (distance <= radiusMeters) feature to distance else null
-        }.sortedBy { it.second }
+            if (lat < feature.south - latSlack || lat > feature.north + latSlack ||
+                lon < feature.west - lonSlack || lon > feature.east + lonSlack) return@mapNotNull null
+            featureProximity(feature, lat, lon).takeIf { it.distanceMeters <= radiusMeters }
+        }.sortedBy { it.distanceMeters }
+    }
+
+    private fun featureProximity(feature: Feature, lat: Double, lon: Double): Proximity {
+        val inside = feature.geometry.count { pointInRing(lat, lon, it) } % 2 == 1
+        if (inside) return Proximity(feature, 0.0, LatLon(lat, lon), true)
+        val xScale = 6_371_000.0 * Math.PI / 180.0 * kotlin.math.cos(Math.toRadians(lat))
+        val yScale = 6_371_000.0 * Math.PI / 180.0
+        var bestDistance = Double.MAX_VALUE
+        var bestPoint = feature.center
+        for (ring in feature.geometry) for (i in ring.indices) {
+            val a = ring[i]; val b = ring[(i + 1) % ring.size]
+            val ax = (a.lon - lon) * xScale; val ay = (a.lat - lat) * yScale
+            val bx = (b.lon - lon) * xScale; val by = (b.lat - lat) * yScale
+            val dx = bx - ax; val dy = by - ay
+            val length2 = dx * dx + dy * dy
+            val t = if (length2 == 0.0) 0.0 else ((-ax * dx - ay * dy) / length2).coerceIn(0.0, 1.0)
+            val x = ax + t * dx; val y = ay + t * dy
+            val distance = kotlin.math.hypot(x, y)
+            if (distance < bestDistance) {
+                bestDistance = distance
+                bestPoint = LatLon(lat + y / yScale, lon + x / xScale)
+            }
+        }
+        return Proximity(feature, bestDistance, bestPoint, false)
+    }
+
+    private fun pointInRing(lat: Double, lon: Double, ring: List<LatLon>): Boolean {
+        var inside = false
+        var j = ring.lastIndex
+        for (i in ring.indices) {
+            val a = ring[i]; val b = ring[j]
+            if ((a.lat > lat) != (b.lat > lat) && lon < (b.lon - a.lon) * (lat - a.lat) / (b.lat - a.lat) + a.lon)
+                inside = !inside
+            j = i
+        }
+        return inside
     }
 
     suspend fun ensureFresh(context: Context, force: Boolean = false, onProgress: (String) -> Unit = {}) {
