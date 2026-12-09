@@ -25,6 +25,7 @@ internal object AdministrativeAtollLayer {
     private const val LICENSE = "CC BY 3.0 IGO"
     private val lock = Any()
     @Volatile private var loaded = false
+    @Volatile private var updating = false
     @Volatile private var rows = emptyList<Boundary>()
     @Volatile private var updatedAt = 0L
     @Volatile private var checksum = ""
@@ -46,7 +47,8 @@ internal object AdministrativeAtollLayer {
         load(context)
         val now = System.currentTimeMillis()
         if (!force && rows.size == 21 && updatedAt > 0 && now - updatedAt < REFRESH_MS) return status(context)
-        return withContext(Dispatchers.IO) {
+        synchronized(lock) { if (updating) return status(context); updating = true }
+        return try { withContext(Dispatchers.IO) {
             val root = JSONObject(Http.get(CATALOG, connectMs = 15000, readMs = 30000))
             require(root.optBoolean("success")) { "Boundary catalogue unavailable" }
             val dataset = root.getJSONObject("result")
@@ -94,7 +96,7 @@ internal object AdministrativeAtollLayer {
             synchronized(lock) { writeAtomic(File(context.filesDir, "admin_atoll_boundaries.json"), stored.toString()); rows = parsed; updatedAt = savedAt; checksum = digest }
             onProgress("Administrative atoll boundaries saved.")
             Status(parsed.size, savedAt, digest)
-        }
+        } } finally { synchronized(lock) { updating = false } }
     }
 
     private fun load(context: Context) {
