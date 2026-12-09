@@ -15,7 +15,7 @@ import mv.haluvi.navigation.data.VibrationPatterns
  * Text to speech for navigation guidance.
  *  - Uses the phone's DEFAULT speech engine (the one chosen in Android settings), not Google TTS.
  *  - Uses the engine's own language and voice (nothing is forced).
- *  - Uses accessibility volume by default, or music volume when selected in Voice settings.
+ *  - Uses ACCESSIBILITY volume by default, or MUSIC volume when selected in Voice settings.
  * Works with the screen off (unlike screen reader announcements).
  */
 class Speaker(context: Context, private val settings: Settings) {
