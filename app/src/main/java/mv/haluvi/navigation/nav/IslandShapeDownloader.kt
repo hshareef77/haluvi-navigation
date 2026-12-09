@@ -44,6 +44,8 @@ object IslandShapeDownloader {
             if (notYet.isNotEmpty()) parts.add("Not downloaded yet or waiting for update: ${if (notYet.size > 6) "${notYet.size} atolls" else notYet.joinToString(", ")}.")
             if (failedAtolls.isEmpty() && notYet.isEmpty()) parts.add("All atolls downloaded.")
             if (extras > 0) parts.add("$extras other named islands, such as resorts.")
+            val marine = runCatching { mv.haluvi.navigation.data.OneMapMarineLayer.status(AppGraph.appContext) }.getOrDefault(emptyList())
+            if (marine.isNotEmpty()) parts.add("Official sea data saved: " + marine.joinToString { "${it.count} ${it.category.lowercase()} features" } + ".")
             return parts.joinToString(" ")
         }
     }
@@ -74,11 +76,18 @@ object IslandShapeDownloader {
             // Keep OneMap as a separate official-name/boundary layer. A failed refresh never
             // replaces the current OSM outlines or user corrections.
             try {
-                mv.haluvi.navigation.data.OneMapIslandLayer.ensureFresh(g.appContext) { onProgress(it) }
+                mv.haluvi.navigation.data.OneMapIslandLayer.ensureFresh(g.appContext, forceRetry = true) { onProgress(it) }
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
                 onProgress("Official OneMap island layer unavailable; keeping existing island data.")
+            }
+            try {
+                mv.haluvi.navigation.data.OneMapMarineLayer.ensureFresh(g.appContext, onProgress = onProgress)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                onProgress("Official marine data unavailable; keeping existing marine data.")
             }
             val todo = g.islands.atolls.filter { a -> full || a.code !in g.shapes.atollsDone || a.islands.any { !g.shapes.has(it.key) && it.key !in g.shapes.notOnMap } }
             if (todo.isEmpty()) onProgress("Everything is already downloaded.")

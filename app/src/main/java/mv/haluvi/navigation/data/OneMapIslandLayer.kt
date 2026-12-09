@@ -59,13 +59,16 @@ internal object OneMapIslandLayer {
             .minByOrNull { it.rings.sumOf(::ringAreaMeters) }
     }
 
-    suspend fun ensureFresh(context: Context, onProgress: (String) -> Unit = {}) {
+    suspend fun ensureFresh(context: Context, forceRetry: Boolean = false, onProgress: (String) -> Unit = {}) {
         load(context)
         val now = System.currentTimeMillis()
         if (downloadedAt > 0 && now - downloadedAt < REFRESH_MS) return
+        val updatePrefs = context.getSharedPreferences("geo_data_updates", Context.MODE_PRIVATE)
         synchronized(lock) {
-            if (lastAttemptAt > 0 && now - lastAttemptAt < RETRY_MS) return
+            val lastAttempt = maxOf(lastAttemptAt, updatePrefs.getLong("onemap_islands_attempt", 0L))
+            if (!forceRetry && lastAttempt > 0 && now - lastAttempt < RETRY_MS) return
             lastAttemptAt = now
+            updatePrefs.edit().putLong("onemap_islands_attempt", now).apply()
         }
         val rows = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             val expected = JSONObject(Http.get("$BASE/query?where=1%3D1&returnCountOnly=true&f=json", connectMs = 15000, readMs = 60000))

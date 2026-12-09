@@ -19,6 +19,11 @@ It replaces the earlier Android Lua "Navigating Assistant" app and keeps all of 
   - Island stop announcements: "Approaching …", "Arrived at …" (ferry stop), "Passing …".
   - Exact with island outlines, downloaded once in the app from OpenStreetMap (continues where it stopped,
     lists missing islands, includes other named islands such as resorts, shareable report).
+  - Official OneMap island names and boundaries, plus separate reef, lagoon and protected-area layers, update
+    automatically on Wi-Fi. The existing island-outline download also checks these layers. They are checksummed,
+    resumable and stored separately from OSM maps and saved places. Choose whether automatic updates may use mobile data.
+  - During sea travel, optional one-time proximity messages can identify nearby official reefs, lagoons and
+    protected areas. Distances are approximate reference-point distances, not navigation-grade chart guidance.
   - Island alerts in background: announcements and notifications at sea without opening the app.
 - **Routes** (bus, ferry or both): stops in order, each a place or an island (islands use their outline).
   Make a route, or record it while riding (the app asks to save each stop when the vehicle stops).
@@ -84,5 +89,7 @@ Enable **Places API (New)**, **Routes API** and **Geocoding API** in Google Clou
 GitHub Actions builds the APK (`Build Android APK` workflow). Locally: `gradle :app:assembleDebug` with JDK 17 and the Android SDK.
 
 Map data © OpenStreetMap contributors (ODbL, openstreetmap.org/copyright).
+Official island and marine information © Geomatics Department, Ministry of Infrastructure, Housing and Urban Development,
+under its Data Usage License (readme.onemap.mv).
 
 Developed by Hussain Shareef.

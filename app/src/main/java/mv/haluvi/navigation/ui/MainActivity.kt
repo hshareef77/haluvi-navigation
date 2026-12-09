@@ -95,6 +95,7 @@ class MainActivity : Activity() {
             )) {
             scope.launch(Dispatchers.IO) {
                 runCatching { mv.haluvi.navigation.data.OneMapIslandLayer.ensureFresh(applicationContext) }
+                runCatching { mv.haluvi.navigation.data.OneMapMarineLayer.ensureFresh(applicationContext) }
             }
         }
         AppGraph.compass.acquire()
