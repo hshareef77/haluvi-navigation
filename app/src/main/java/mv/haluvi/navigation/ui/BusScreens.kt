@@ -160,6 +160,9 @@ class BusRouteScreen(private val id: String, private val nearIndex: Int? = null)
         if (r.fare.isNotBlank()) info.add("Fare ${r.fare.removeSuffix(".0")} rufiyaa.")
         info.add(when { !r.builtin -> "Made by you."; r.edited -> "Changed by you."; r.fromRtl -> "From RTL."; else -> "From OpenStreetMap." })
         ui.info(info.joinToString(" "))
+        if (r.fromRtl && r.kind == BusRoute.KIND_BUS) ui.button("Live buses") {
+            host.show { LiveBusRouteScreen(id) }
+        }
         val near = nearIndex?.takeIf { it in r.stops.indices }
         val active = g.routeTrip.busRouteId == r.id
         wasActive = active

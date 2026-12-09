@@ -1,0 +1,102 @@
+package mv.haluvi.navigation.transport
+
+import mv.haluvi.navigation.core.Geo
+import org.json.JSONObject
+
+data class LiveBus(val code: String, val number: String, val lat: Double, val lon: Double)
+data class BusArrival(val busCode: String, val stopCode: String, val stopName: String,
+    val minutes: Int, val destination: String)
+data class LiveBusSnapshot(val buses: List<LiveBus>, val arrivals: List<BusArrival>,
+    val receivedAt: Long, val arrivalsAvailable: Boolean)
+
+/** Pure response parsing. Never turn malformed data into an empty successful fleet. */
+object LiveBusParser {
+    fun buses(text: String): List<LiveBus> {
+        require(text.length <= 1_000_000)
+        val arr = JSONObject(text).getJSONArray("busList")
+        require(arr.length() <= 200)
+        val result = LinkedHashMap<String, LiveBus>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val code = o.optString("busCode").trim().takeIf { it.isNotEmpty() && it != "null" && it.length <= 60 } ?: continue
+            val lat = o.optDouble("latitude", Double.NaN)
+            val lon = o.optDouble("longitude", Double.NaN)
+            if (!lat.isFinite() || !lon.isFinite() || lat !in -1.0..8.0 || lon !in 72.0..74.0) continue
+            result[code] = LiveBus(code, o.optString("plateNumber").trim().takeIf {
+                it.isNotBlank() && it.length <= 60 && it != "null"
+            } ?: code, lat, lon)
+        }
+        require(arr.length() == 0 || result.isNotEmpty())
+        return result.values.toList()
+    }
+
+    fun arrivals(text: String, routeCode: String): List<BusArrival> {
+        require(text.length <= 1_000_000)
+        val arr = JSONObject(text).getJSONArray("inboundStopsETAList")
+        require(arr.length() <= 5000)
+        return (0 until arr.length()).mapNotNull { i ->
+            val o = arr.optJSONObject(i) ?: return@mapNotNull null
+            val route = o.optString("routeCode")
+            if (route.isNotBlank() && route != "null" && route != routeCode) return@mapNotNull null
+            val bus = o.optString("vehicleCode").trim()
+            val stop = o.optString("stopCode").trim()
+            val name = clean(o.optString("stopName"))
+            val minutes = etaMinutes(o.optString("eta")) ?: return@mapNotNull null
+            if (bus.isBlank() || bus == "null" || stop.isBlank() || stop == "null" || name.isBlank()) null
+            else BusArrival(bus, stop, name, minutes, clean(o.optString("destination")))
+        }
+    }
+
+    fun etaMinutes(value: String): Int? {
+        val text = value.trim()
+        if (text.equals("Entering the station", true) || text.equals("Arriving", true) ||
+            text.equals("Arriving ...", true)) return 0
+        val match = Regex("^(\\d{1,3})\\s*(?:minutes?|mins?)$", RegexOption.IGNORE_CASE).matchEntire(text)
+            ?: return null
+        return match.groupValues[1].toInt().takeIf { it in 0..240 }
+    }
+
+    private fun clean(s: String) = s.trim().takeIf { it != "null" }?.take(160) ?: ""
+}
+
+/** Only a change between recent received coordinates confirms observed movement.
+ * An unchanged coordinate does not establish that the bus stopped or that its GPS is fresh. */
+class BusMotion {
+    private var previous: LiveBusSnapshot? = null
+    private var moving = emptySet<String>()
+    fun update(snapshot: LiveBusSnapshot) {
+        val old = previous
+        moving = if (old != null && snapshot.receivedAt - old.receivedAt in 8_000L..60_000L) {
+            val byCode = old.buses.associateBy { it.code }
+            snapshot.buses.filter { b -> byCode[b.code]?.let {
+                Geo.distance(it.lat, it.lon, b.lat, b.lon) in 25.0..((snapshot.receivedAt - old.receivedAt) / 1000.0 * 45.0)
+            } == true }.map { it.code }.toSet()
+        } else emptySet()
+        previous = snapshot
+    }
+    fun moving(code: String) = code in moving
+}
+
+object BusArrivalText {
+    fun atStop(snapshot: LiveBusSnapshot, busCode: String, stopCode: String): BusArrival? =
+        snapshot.arrivals.filter { it.busCode == busCode && it.stopCode == stopCode }.minByOrNull { it.minutes }
+    fun next(snapshot: LiveBusSnapshot, busCode: String): BusArrival? =
+        snapshot.arrivals.filter { it.busCode == busCode }.minByOrNull { it.minutes }
+    fun time(minutes: Int) = when (minutes) { 0 -> "Arriving"; 1 -> "About 1 minute"; else -> "About $minutes minutes" }
+}
+
+/** Optional, one short approaching announcement per bus/stop approach. */
+class BusApproachAlerts {
+    private val announced = HashSet<String>()
+    fun reset() { announced.clear() }
+    fun next(snapshot: LiveBusSnapshot, stopCode: String, stopName: String): String? {
+        val buses = snapshot.buses.associateBy { it.code }
+        val candidates = snapshot.arrivals.filter { it.stopCode == stopCode && it.busCode in buses }
+        // A later arrival resets a previous approach; a missing bus is not an arrival.
+        candidates.filter { it.minutes > 3 }.forEach { announced.remove("$stopCode:${it.busCode}") }
+        val a = candidates.filter { it.minutes <= 2 && "$stopCode:${it.busCode}" !in announced }
+            .minByOrNull { it.minutes } ?: return null
+        announced.add("$stopCode:${a.busCode}")
+        return "Bus ${buses.getValue(a.busCode).number}. ${BusArrivalText.time(a.minutes)} at $stopName."
+    }
+}
