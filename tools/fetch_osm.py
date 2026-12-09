@@ -35,7 +35,7 @@ class Collector(osmium.SimpleHandler):
                     else "marked" if c in ("marked", "zebra", "uncontrolled") or t.get("crossing:markings") not in (None, "no")
                     else "unmarked" if c in ("unmarked", "informal") else "crossing")
             self.crossings.append([round(n.location.lat, 7), round(n.location.lon, 7), kind])
-        if t and is_place(t) and n.location.valid():
+        if t and (is_place(t) or "entrance" in t) and n.location.valid():
             self.places.append({"lat": round(n.location.lat, 7), "lon": round(n.location.lon, 7), "tags": t})
 
     def way(self, w):
