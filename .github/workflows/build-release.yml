@@ -121,20 +121,8 @@ jobs:
           package-name: mv.haluvi.navigation
           version-code: ${{ steps.version.outputs['version-code'] }}
           signing-cert-sha256: ${{ vars.ANDROID_SIGNING_CERT_SHA256 }}
-      - name: Upload signed APK
-        if: inputs.format != 'buscheck' && (inputs.format == 'apk')
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ steps.standard_release.outputs['asset-name'] }}
-          path: ${{ steps.standard_release.outputs['asset-path'] }}
-          if-no-files-found: error
-      - name: Upload Google Play bundle
-        if: inputs.format != 'buscheck' && (inputs.format == 'aab')
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ steps.standard_release.outputs['asset-name'] }}
-          path: ${{ steps.standard_release.outputs['asset-path'] }}
-          if-no-files-found: error
+      # Publish directly to the GitHub Release; Actions artifact storage quotas
+      # must not prevent users from receiving the signed release APK or AAB.
       - name: Publish verified GitHub release
         if: ${{ inputs.format != 'buscheck' }}
         env:
