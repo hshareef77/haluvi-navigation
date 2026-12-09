@@ -23,6 +23,7 @@ import java.util.zip.ZipInputStream
 internal object AdministrativeAtollLayer {
     private const val CATALOG = "https://data.humdata.org/api/3/action/package_show?id=cod-ab-mdv"
     private const val REFRESH_MS = 30L * 24 * 60 * 60 * 1000
+    private const val RETRY_MS = 6L * 60 * 60 * 1000
     private const val LICENSE = "CC BY 3.0 IGO"
     private val lock = Any()
     @Volatile private var loaded = false
@@ -48,7 +49,14 @@ internal object AdministrativeAtollLayer {
         load(context)
         val now = System.currentTimeMillis()
         if (!force && rows.size == 21 && updatedAt > 0 && now - updatedAt < REFRESH_MS) return status(context)
-        synchronized(lock) { if (updating) return status(context); updating = true }
+        val updatePrefs = context.getSharedPreferences("geo_data_updates", Context.MODE_PRIVATE)
+        synchronized(lock) {
+            if (updating) return status(context)
+            val lastAttempt = updatePrefs.getLong("admin_atoll_attempt", 0L)
+            if (!force && lastAttempt > 0L && now - lastAttempt < RETRY_MS) return status(context)
+            updatePrefs.edit().putLong("admin_atoll_attempt", now).apply()
+            updating = true
+        }
         return try { withContext(Dispatchers.IO) {
             val root = JSONObject(Http.get(CATALOG, connectMs = 15000, readMs = 30000))
             require(root.optBoolean("success")) { "Boundary catalogue unavailable" }
