@@ -91,6 +91,10 @@ object IslandShapeDownloader {
             } catch (_: Exception) {
                 onProgress("Official marine data unavailable; keeping existing marine data.")
             }
+            try {
+                mv.haluvi.navigation.data.AdministrativeAtollLayer.ensureFresh(g.appContext, force = true) { onProgress(it) }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (_: Exception) { onProgress("Administrative atoll boundaries unavailable; existing data is kept.") }
             val todo = g.islands.atolls.filter { a -> full || a.code !in g.shapes.atollsDone || a.islands.any { !g.shapes.has(it.key) && it.key !in g.shapes.notOnMap } }
             if (todo.isEmpty()) onProgress("Everything is already downloaded.")
             for ((i, atoll) in todo.withIndex()) {
