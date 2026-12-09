@@ -398,7 +398,7 @@ class OpenStreetMap {
         val f = listOf(
             "[\"amenity\"]", "[\"shop\"]", "[\"tourism\"]", "[\"healthcare\"]", "[\"leisure\"][\"name\"]",
             "[\"office\"][\"name\"]", "[\"aeroway\"~\"^(aerodrome|terminal)$\"]", "[\"man_made\"=\"pier\"]", "[\"public_transport\"]", "[\"highway\"=\"bus_stop\"]", "[\"building\"=\"mosque\"]", "[\"craft\"][\"name\"]",
-            "["building"]["name"]", "["building"]["name:en"]"
+            "[\"building\"][\"name\"]", "[\"building\"][\"name:en\"]"
         )
         val q = "[out:json][timeout:180];(" + f.joinToString("") { "node$b$it;way$b$it;" } + ");out center tags;"
         val arr = JSONObject(overpass(q, readSeconds = 60)).optJSONArray("elements") ?: return emptyList()
