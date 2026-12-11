@@ -190,12 +190,26 @@ class GeographicalDataStatusScreen : Screen() {
                 val result = runCatching {
                     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                         val context = host.applicationContext
+                        val failedSources = mutableListOf<String>()
                         if (update) {
                             val onProgress: (String) -> Unit = { message -> host.runOnUiThread { progress.text = message } }
-                            mv.haluvi.navigation.data.OneMapIslandLayer.ensureFresh(context, forceRetry = true, onProgress = onProgress)
-                            mv.haluvi.navigation.data.OneMapMarineLayer.ensureFresh(context, force = false, onProgress = onProgress)
-                            mv.haluvi.navigation.data.OsmMarineLayer.ensureFresh(context, force = false, onProgress = onProgress)
-                            mv.haluvi.navigation.data.AdministrativeAtollLayer.ensureFresh(context, force = false, onProgress = onProgress)
+                            suspend fun attempt(label: String, action: suspend () -> Unit) {
+                                try { action() }
+                                catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+                                catch (_: Exception) { failedSources += label }
+                            }
+                            attempt("OneMap islands") {
+                                mv.haluvi.navigation.data.OneMapIslandLayer.ensureFresh(context, forceRetry = true, onProgress = onProgress)
+                            }
+                            attempt("OneMap marine data") {
+                                mv.haluvi.navigation.data.OneMapMarineLayer.ensureFresh(context, force = false, onProgress = onProgress)
+                            }
+                            attempt("OpenStreetMap marine data") {
+                                mv.haluvi.navigation.data.OsmMarineLayer.ensureFresh(context, force = false, onProgress = onProgress)
+                            }
+                            attempt("Administrative boundaries") {
+                                mv.haluvi.navigation.data.AdministrativeAtollLayer.ensureFresh(context, force = false, onProgress = onProgress)
+                            }
                         }
                         val islands = mv.haluvi.navigation.data.OneMapIslandLayer.status(context)
                         val marine = mv.haluvi.navigation.data.OneMapMarineLayer.status(context)
@@ -208,7 +222,7 @@ class GeographicalDataStatusScreen : Screen() {
                             java.io.File(context.filesDir, "offline_maps.json").length()
                         StatusResult(islands, marine, osmMarine, atolls, mapStatuses.size,
                             mapStatuses.values.sumOf { it.roads }, mapStatuses.values.sumOf { it.places },
-                            mapStatuses.values.maxOfOrNull { it.timeMs } ?: 0L, roadBytes + savedFileBytes)
+                            mapStatuses.values.maxOfOrNull { it.timeMs } ?: 0L, roadBytes + savedFileBytes, failedSources)
                     }
                 }
                 busy = false
@@ -226,7 +240,12 @@ class GeographicalDataStatusScreen : Screen() {
                     atollLine.text = "Administrative atoll boundaries: ${value.atolls.count}. ${dateText(value.atolls.updatedAt)}. ${storageText(java.io.File(host.filesDir, "admin_atoll_boundaries.json").length())} stored."
                     val latest = dateText(value.latestMapUpdate)
                     offlineLine.text = "Offline OpenStreetMap maps: ${value.mapCount} islands, ${value.roads} roads, ${value.places} places. Last map update ${latest}. ${storageText(value.mapBytes)} stored for road files, saved places and map index. Saved places are included in that storage total."
-                    progress.text = if (update) "Data check complete. Any previous downloaded files were kept." else ""
+                    progress.text = when {
+                        !update -> ""
+                        value.failedSources.isEmpty() -> "Data check complete. Existing downloaded files were kept."
+                        else -> "Some sources could not update: ${value.failedSources.joinToString()}. Existing downloaded files were kept."
+                    }
+                    if (progress.text.isNotBlank()) progress.announceForAccessibility(progress.text)
                 }.onFailure {
                     progress.text = if (update) "Update could not complete. Existing downloaded data is kept." else
                         "Some status details could not be read. Existing downloaded data is kept."
@@ -253,6 +272,7 @@ class GeographicalDataStatusScreen : Screen() {
         val marine: List<mv.haluvi.navigation.data.OneMapMarineLayer.LayerStatus>,
         val osmMarine: mv.haluvi.navigation.data.OsmMarineLayer.Status?,
         val atolls: mv.haluvi.navigation.data.AdministrativeAtollLayer.Status,
-        val mapCount: Int, val roads: Int, val places: Int, val latestMapUpdate: Long, val mapBytes: Long
+        val mapCount: Int, val roads: Int, val places: Int, val latestMapUpdate: Long, val mapBytes: Long,
+        val failedSources: List<String>
     )
 }
