@@ -111,6 +111,7 @@ class OfflineMapsScreen : Screen(), OfflineProgressView {
                 startOfflineDownload(host, listOf(mine), mine.name)
             }
         } else ui.info("My island: waiting for GPS.")
+        ui.button("Geographical data status") { host.show { GeographicalDataStatusScreen() } }
         ui.button("Choose atoll or island") { host.show { AtollsScreen() } }
         ui.button("Whole Maldives from the internet, slow") {
             host.show {
@@ -158,4 +159,100 @@ class AirportsScreen(private val onPick: (Island) -> Unit) : Screen() {
         ui.button("Back") { host.back() }
         return scroll
     }
+}
+
+
+/** Accessible status for map, official island, marine and atoll layers. */
+class GeographicalDataStatusScreen : Screen() {
+    override fun create(): View {
+        val (scroll, ui) = UiBuilder.scrolling(host)
+        titleView = ui.title("Geographical data status")
+        ui.info("OneMap island and marine files, administrative boundaries, and offline road and place data are stored separately.")
+        ui.info("Administrative boundaries are not natural atolls. Marine layers are approximate references, not boat charts.")
+        val islandLine = ui.info("OneMap islands: checking.")
+        val marineLine = ui.info("OneMap marine layers: checking.")
+        val osmMarineLine = ui.info("OpenStreetMap marine features: checking.")
+        val atollLine = ui.info("Administrative atoll boundaries: checking.")
+        val offlineLine = ui.info("Offline maps: checking.")
+        val progress = ui.info("")
+        var busy = false
+
+        fun dateText(value: Long): String = if (value <= 0L) "not downloaded" else
+            "updated " + java.text.DateFormat.getDateInstance().format(java.util.Date(value))
+        fun storageText(bytes: Long): String = if (bytes < 1_000_000L) "${bytes / 1_000L} KB" else
+            String.format(java.util.Locale.ROOT, "%.1f MB", bytes / 1_000_000.0)
+
+        fun refresh(update: Boolean) {
+            if (busy) return
+            busy = true
+            progress.text = if (update) "Checking for geographical data updates…" else "Reading saved data status…"
+            host.scope.launch {
+                val result = runCatching {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        val context = host.applicationContext
+                        if (update) {
+                            val onProgress: (String) -> Unit = { message -> host.runOnUiThread { progress.text = message } }
+                            mv.haluvi.navigation.data.OneMapIslandLayer.ensureFresh(context, forceRetry = true, onProgress = onProgress)
+                            mv.haluvi.navigation.data.OneMapMarineLayer.ensureFresh(context, force = false, onProgress = onProgress)
+                            mv.haluvi.navigation.data.OsmMarineLayer.ensureFresh(context, force = false, onProgress = onProgress)
+                            mv.haluvi.navigation.data.AdministrativeAtollLayer.ensureFresh(context, force = false, onProgress = onProgress)
+                        }
+                        val islands = mv.haluvi.navigation.data.OneMapIslandLayer.status(context)
+                        val marine = mv.haluvi.navigation.data.OneMapMarineLayer.status(context)
+                        val osmMarine = mv.haluvi.navigation.data.OsmMarineLayer.status(context)
+                        val atolls = mv.haluvi.navigation.data.AdministrativeAtollLayer.status(context)
+                        val mapStatuses = mv.haluvi.navigation.nav.OfflineMaps.statuses().toMap()
+                        val roadDir = java.io.File(context.filesDir, "roads")
+                        val roadBytes = roadDir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+                        val savedFileBytes = java.io.File(context.filesDir, "locations.json").length() +
+                            java.io.File(context.filesDir, "offline_maps.json").length()
+                        StatusResult(islands, marine, osmMarine, atolls, mapStatuses.size,
+                            mapStatuses.values.sumOf { it.roads }, mapStatuses.values.sumOf { it.places },
+                            mapStatuses.values.maxOfOrNull { it.timeMs } ?: 0L, roadBytes + savedFileBytes)
+                    }
+                }
+                busy = false
+                result.onSuccess { value ->
+                    islandLine.text = "OneMap islands: ${value.islands.count}. ${dateText(value.islands.updatedAt)}. ${storageText(value.islands.storageBytes)} stored."
+                    val marine = value.marine
+                    marineLine.text = if (marine.isEmpty()) "OneMap marine layers: not downloaded." else
+                        "OneMap marine layers: " + marine.joinToString(". ") { layer ->
+                            val bytes = java.io.File(host.filesDir, "onemap_${layer.category.replace(" ", "").lowercase()}.json").length()
+                            "${layer.count} ${layer.category}, ${dateText(layer.updatedAt)}, ${storageText(bytes)}"
+                        } + "."
+                    val osm = value.osmMarine
+                    osmMarineLine.text = if (osm == null) "OpenStreetMap marine features: not downloaded." else
+                        "OpenStreetMap marine features: ${osm.count}. ${dateText(osm.updatedAt)}. ${storageText(java.io.File(host.filesDir, "osm_marine_points.json").length())} stored."
+                    atollLine.text = "Administrative atoll boundaries: ${value.atolls.count}. ${dateText(value.atolls.updatedAt)}. ${storageText(java.io.File(host.filesDir, "admin_atoll_boundaries.json").length())} stored."
+                    val latest = dateText(value.latestMapUpdate)
+                    offlineLine.text = "Offline OpenStreetMap maps: ${value.mapCount} islands, ${value.roads} roads, ${value.places} places. Last map update ${latest}. ${storageText(value.mapBytes)} stored for road files, saved places and map index. Saved places are included in that storage total."
+                    progress.text = if (update) "Data check complete. Any previous downloaded files were kept." else ""
+                }.onFailure {
+                    progress.text = if (update) "Update could not complete. Existing downloaded data is kept." else
+                        "Some status details could not be read. Existing downloaded data is kept."
+                    progress.announceForAccessibility(progress.text)
+                }
+            }
+        }
+
+        ui.button("Check for updates") {
+            if (!mv.haluvi.navigation.data.GeoDataAutoUpdate.canUseNetwork(
+                    host.applicationContext, AppGraph.settings.geoDataMobileDownloads
+                )) {
+                progress.text = "Connect to Wi-Fi or allow geographical downloads on mobile in Settings."
+                progress.announceForAccessibility(progress.text)
+            } else refresh(update = true)
+        }
+        refresh(update = false)
+        ui.button("Back") { host.back() }
+        return scroll
+    }
+
+    private data class StatusResult(
+        val islands: mv.haluvi.navigation.data.OneMapIslandLayer.Status,
+        val marine: List<mv.haluvi.navigation.data.OneMapMarineLayer.LayerStatus>,
+        val osmMarine: mv.haluvi.navigation.data.OsmMarineLayer.Status?,
+        val atolls: mv.haluvi.navigation.data.AdministrativeAtollLayer.Status,
+        val mapCount: Int, val roads: Int, val places: Int, val latestMapUpdate: Long, val mapBytes: Long
+    )
 }
