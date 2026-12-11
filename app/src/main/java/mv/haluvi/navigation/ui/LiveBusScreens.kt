@@ -71,8 +71,13 @@ class LiveBusSession(val route: BusRoute) {
         val arrival = chosenStop?.takeUnless { it.code == next?.stopCode }?.let { stop -> BusArrivalText.atStop(s, bus.code, stop.code)?.let {
             " ${BusArrivalText.time(it.minutes)} at ${stop.name}."
         } } ?: ""
-        return "Bus ${bus.number}. $direction${position(bus)}" +
-            (BusArrivalText.nextSummary(s, bus.code)?.let { " $it" } ?: "") + arrival
+        val nextSummary = BusArrivalText.nextSummary(s, bus.code)
+        val nextStatus = when {
+            nextSummary != null -> " $nextSummary"
+            !s.arrivalsAvailable -> " Next-stop estimate unavailable because RTL arrival data is unavailable."
+            else -> " No next-stop estimate was reported for this bus."
+        }
+        return "Bus ${bus.number}. $direction${position(bus)}" + nextStatus + arrival
     }
     fun receivedText(now: Long): String {
         val s = snapshot ?: return "Not received yet."
