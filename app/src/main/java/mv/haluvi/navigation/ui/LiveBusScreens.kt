@@ -19,7 +19,7 @@ import mv.haluvi.navigation.nav.BuiltinMaps
 import mv.haluvi.navigation.transport.*
 
 /** The RTL key survives user edits; live position matching always uses original RTL stops. */
-private fun originalRtlBus(id: String): BusRoute? {
+internal fun originalRtlBus(id: String): BusRoute? {
     val selected = AppGraph.busRoutes.byId(id) ?: return null
     if (!selected.fromRtl || selected.kind != BusRoute.KIND_BUS) return null
     val arr = BuiltinMaps.rtlJson()?.optJSONArray("routes") ?: return selected.takeUnless { it.edited }
@@ -35,7 +35,7 @@ class LiveBusSession(val route: BusRoute) {
     val approach = BusApproachAlerts()
     val state = LiveBusState()
     val positionSchedule = BusPollSchedule()
-    val arrivalSchedule = BusPollSchedule()
+    val arrivalSchedule = BusPollSchedule(BusPollSchedule.ARRIVAL_INTERVAL)
     val snapshot: LiveBusSnapshot? get() = state.snapshot(SystemClock.elapsedRealtime())
     val failed get() = state.positionFailed
     var lastApproachAlertAt: Long? = null
@@ -47,8 +47,7 @@ class LiveBusSession(val route: BusRoute) {
         if (failed) return if (s == null) "Live buses unavailable. Try Refresh." else "Update unavailable. Previous positions shown."
         if (s == null) return "Checking buses…"
         if (!fresh(now)) return "Previous positions shown. Refreshing…"
-        val count = if (s.buses.isEmpty()) "No buses currently reported." else
-            "${s.buses.size} ${if (s.buses.size == 1) "bus" else "buses"}."
+        val count = BusCountText.current(s.buses.size)
         val positionSeconds = ((now - s.receivedAt).coerceAtLeast(0) / 1000)
         val positionAge = if (positionSeconds < 5) "just now" else "$positionSeconds seconds ago"
         val arrivalSeconds = ((now - s.arrivalsReceivedAt).coerceAtLeast(0) / 1000)
@@ -61,15 +60,21 @@ class LiveBusSession(val route: BusRoute) {
             else "RTL arrival estimates are unavailable."
         return "$count Bus positions received $positionAge. $arrivalStatus"
     }
+    private val placeLabels = HashMap<String, Pair<LiveBus, String>>()
     fun position(bus: LiveBus): String {
-        val nearest = route.stops.minByOrNull { Geo.distance(bus.lat, bus.lon, it.lat, it.lon) }
-            ?: return "Position available."
-        val distance = Geo.distance(bus.lat, bus.lon, nearest.lat, nearest.lon)
-        return if (distance <= 180) "Near ${nearest.name}." else {
-            val d = if (distance < 1000) "${(distance / 50).toInt() * 50} metres" else
-                String.format(java.util.Locale.US, "%.1f kilometres", distance / 1000)
-            "About $d from ${nearest.name}."
+        placeLabels[bus.code]?.takeIf { it.first == bus }?.let { return it.second }
+        val place = AppGraph.store.nearestBusLandmark(bus.lat, bus.lon)
+        val label = BusPlaceText.nearby(place?.loc?.name, place?.distance) ?: run {
+            val stop = route.stops.minByOrNull { Geo.distance(bus.lat, bus.lon, it.lat, it.lon) }
+            if (stop == null) "Nearby mapped place unavailable."
+            else {
+                val distance = Geo.distance(bus.lat, bus.lon, stop.lat, stop.lon)
+                if (distance <= 150) "Near ${stop.name} bus stop."
+                else "Nearby mapped place unavailable."
+            }
         }
+        placeLabels[bus.code] = bus to label
+        return label
     }
     fun label(bus: LiveBus, details: Boolean = false): String {
         val s = snapshot ?: return "Bus ${bus.number}."
@@ -82,8 +87,8 @@ class LiveBusSession(val route: BusRoute) {
         val nextSummary = BusArrivalText.nextSummary(s, bus.code)
         val nextStatus = when {
             nextSummary != null -> " $nextSummary"
-            !s.arrivalsAvailable -> " Next-stop estimate unavailable because RTL arrival data is unavailable."
-            else -> " No next-stop estimate was reported for this bus."
+            !s.arrivalsAvailable -> " Next stop unavailable from RTL."
+            else -> " Next stop unavailable from RTL."
         }
         return "Bus ${bus.number}. $direction${position(bus)}" + nextStatus + arrival
     }
@@ -94,6 +99,11 @@ class LiveBusSession(val route: BusRoute) {
             seconds < 120 -> "Received 1 minute ago."
             else -> "Received ${seconds / 60} minutes ago." }
     }
+}
+
+internal object LiveBusSessions {
+    private val sessions = LinkedHashMap<String, LiveBusSession>()
+    fun get(route: BusRoute): LiveBusSession = sessions.getOrPut(route.key) { LiveBusSession(route) }
 }
 
 /** Poll from the activity's visible-screen tick. No background tracking or GPS permission required.
@@ -202,8 +212,8 @@ abstract class LiveBusScreen(protected val session: LiveBusSession) : Screen() {
                 renderCurrent()
                 announceApproach()
                 if (manual && isCurrentVisible() && !session.alerts)
-                    host.say(if (buses.isEmpty()) "No buses currently reported." else "Updated.")
-            } catch (e: CancellationException) { throw e }
+                    host.say(if (buses.isEmpty()) "No buses currently shown." else "Updated.")
+            } catch (e: CancellationException) { if (positionToken === token) session.positionSchedule.cancelled(); throw e }
             catch (_: Exception) {
                 session.state.failPositions()
                 session.positionSchedule.failed(SystemClock.elapsedRealtime())
@@ -230,7 +240,7 @@ abstract class LiveBusScreen(protected val session: LiveBusSession) : Screen() {
                 session.arrivalSchedule.succeeded()
                 renderCurrent()
                 announceApproach()
-            } catch (e: CancellationException) { throw e }
+            } catch (e: CancellationException) { if (arrivalToken === token) session.arrivalSchedule.cancelled(); throw e }
             catch (_: Exception) {
                 session.state.failArrivals()
                 session.arrivalSchedule.failed(SystemClock.elapsedRealtime())
@@ -279,6 +289,8 @@ abstract class LiveBusScreen(protected val session: LiveBusSession) : Screen() {
     override fun onDispose() {
         wakeHandler.removeCallbacks(wake)
         positionToken = null; arrivalToken = null
+        if (positionRequest?.isActive == true) session.positionSchedule.cancelled()
+        if (arrivalRequest?.isActive == true) session.arrivalSchedule.cancelled()
         positionRequest?.cancel(); arrivalRequest?.cancel()
         positionRequest = null; arrivalRequest = null
     }
@@ -294,7 +306,7 @@ class LiveBusRouteScreen(private val routeId: String) : Screen() {
         if (route == null || !route.key.removePrefix("rtl:bus:").matches(Regex("[0-9]{1,12}"))) {
             ui.info("Live tracking is unavailable for this route.")
             ui.button("Back") { host.back() }
-        } else view.post { if (host.currentScreen() === this) host.replace { RouteBusListScreen(LiveBusSession(route)) } }
+        } else view.post { if (host.currentScreen() === this) host.replace { RouteBusListScreen(LiveBusSessions.get(route)) } }
         return view
     }
 }

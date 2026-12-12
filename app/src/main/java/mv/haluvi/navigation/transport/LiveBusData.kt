@@ -5,7 +5,7 @@ import org.json.JSONObject
 
 data class LiveBus(val code: String, val number: String, val lat: Double, val lon: Double)
 data class BusArrival(val busCode: String, val stopCode: String, val stopName: String,
-    val minutes: Int, val destination: String)
+    val minutes: Int, val destination: String, val stopOrder: Int = Int.MAX_VALUE)
 data class LiveBusSnapshot(val buses: List<LiveBus>, val arrivals: List<BusArrival>,
     val receivedAt: Long, val arrivalsAvailable: Boolean, val arrivalsReceivedAt: Long = receivedAt)
 
@@ -43,7 +43,8 @@ object LiveBusParser {
             val name = clean(o.optString("stopName"))
             val minutes = etaMinutes(o.optString("eta")) ?: return@mapNotNull null
             if (bus.isBlank() || bus == "null" || stop.isBlank() || stop == "null" || name.isBlank()) null
-            else BusArrival(bus, stop, name, minutes, clean(o.optString("destination")))
+            else BusArrival(bus, stop, name, minutes, clean(o.optString("destination")),
+                o.optInt("stopOrder", Int.MAX_VALUE).takeIf { it >= 0 } ?: Int.MAX_VALUE)
         }
     }
 
@@ -66,7 +67,7 @@ class BusMotion {
     private var moving = emptySet<String>()
     fun update(snapshot: LiveBusSnapshot) {
         val old = previous
-        moving = if (old != null && snapshot.receivedAt - old.receivedAt in 8_000L..60_000L) {
+        moving = if (old != null && snapshot.receivedAt - old.receivedAt in 5_000L..60_000L) {
             val byCode = old.buses.associateBy { it.code }
             snapshot.buses.filter { b -> byCode[b.code]?.let {
                 Geo.distance(it.lat, it.lon, b.lat, b.lon) in 25.0..((snapshot.receivedAt - old.receivedAt) / 1000.0 * 45.0)
@@ -81,9 +82,10 @@ object BusArrivalText {
     fun atStop(snapshot: LiveBusSnapshot, busCode: String, stopCode: String): BusArrival? =
         snapshot.arrivals.filter { it.busCode == busCode && it.stopCode == stopCode }.minByOrNull { it.minutes }
     fun next(snapshot: LiveBusSnapshot, busCode: String): BusArrival? =
-        snapshot.arrivals.filter { it.busCode == busCode }.minByOrNull { it.minutes }
+        snapshot.arrivals.filter { it.busCode == busCode }
+            .minWithOrNull(compareBy<BusArrival> { it.minutes }.thenBy { it.stopOrder })
     fun nextSummary(snapshot: LiveBusSnapshot, busCode: String): String? = next(snapshot, busCode)?.let {
-        "Next: ${it.stopName}, ${time(it.minutes).replaceFirstChar { c -> c.lowercase() }}."
+        "Next stop: ${it.stopName}, ${time(it.minutes).replaceFirstChar { c -> c.lowercase() }}."
     }
     fun time(minutes: Int) = when (minutes) { 0 -> "Arriving"; 1 -> "About 1 minute"; else -> "About $minutes minutes" }
 }
@@ -142,15 +144,17 @@ class LiveBusState {
 
 /** Start-to-start cadence. A slow request consumes part of the interval, not an extra interval.
  * The caller provides inFlight separately so there is never an overlapping request or catch-up burst. */
-class BusPollSchedule {
+class BusPollSchedule(private val interval: Long = INTERVAL) {
     var nextAt = 0L; private set
     private var failures = 0
     fun due(now: Long, inFlight: Boolean) = !inFlight && now >= nextAt
-    fun started(now: Long) { nextAt = now + INTERVAL }
+    fun started(now: Long) { nextAt = now + interval }
     fun succeeded() { failures = 0 }
+    fun cancelled() { nextAt = 0L }
     fun failed(now: Long) {
         failures = (failures + 1).coerceAtMost(4)
-        nextAt = maxOf(nextAt, now + INTERVAL * failures)
+        nextAt = maxOf(nextAt, now + interval * failures)
     }
-    companion object { const val INTERVAL = 15_000L }
+    companion object { const val INTERVAL = 7_000L
+        const val ARRIVAL_INTERVAL = 15_000L }
 }

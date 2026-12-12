@@ -11,6 +11,7 @@ import mv.haluvi.navigation.data.SavedLocation
 import mv.haluvi.navigation.data.TripRoute
 import mv.haluvi.navigation.nav.BuiltinMaps
 import mv.haluvi.navigation.nav.Phrases
+import mv.haluvi.navigation.transport.BusRouteText
 import java.util.Calendar
 import java.util.Locale
 
@@ -149,19 +150,24 @@ fun prettyArea(a: String): String = when {
 /** One bus or ferry route: Start or Stop, stops, times, more options. [nearIndex]: the stop near you (from Near me). */
 class BusRouteScreen(private val id: String, private val nearIndex: Int? = null) : Screen() {
     private var wasActive = false
+    private val liveCounts = RouteBusCounts(this)
     override fun create(): View {
+        liveCounts.clear()
         val g = AppGraph
         val (scroll, ui) = UiBuilder.scrolling(host)
         val r = g.busRoutes.byId(id)
         if (r == null) { titleView = ui.title("Route not found"); ui.button("Back") { host.back() }; return scroll }
         titleView = ui.title(routeTitle(r))
-        val info = arrayListOf("From ${stopName(r, r.stops.first())} to ${stopName(r, r.stops.last())}, ${r.stops.size} stops.")
+        val journey = if (r.fromRtl && r.kind == BusRoute.KIND_BUS) BusRouteText.journey(r)
+            else "From ${stopName(r, r.stops.first())} to ${stopName(r, r.stops.last())}."
+        val info = arrayListOf("$journey ${r.stops.size} stops.")
         if (r.area.isNotBlank() && !r.isFerry) info.add("${prettyArea(r.area)}.")
         if (r.fare.isNotBlank()) info.add("Fare ${r.fare.removeSuffix(".0")} rufiyaa.")
         info.add(when { !r.builtin -> "Made by you."; r.edited -> "Changed by you."; r.fromRtl -> "From RTL."; else -> "From OpenStreetMap." })
         ui.info(info.joinToString(" "))
-        if (r.fromRtl && r.kind == BusRoute.KIND_BUS) ui.button("Live buses") {
-            host.show { LiveBusRouteScreen(id) }
+        if (r.fromRtl && r.kind == BusRoute.KIND_BUS) {
+            val live = ui.button("Live buses") { host.show { LiveBusRouteScreen(id) } }
+            liveCounts.bind(live, r, "Live buses. ")
         }
         val near = nearIndex?.takeIf { it in r.stops.indices }
         val active = g.routeTrip.busRouteId == r.id
@@ -205,10 +211,15 @@ class BusRouteScreen(private val id: String, private val nearIndex: Int? = null)
         }
         if (r.fromRtl) ui.info(RTL_CREDIT)
         ui.button("Back") { host.back() }
+        liveCounts.ready(scroll)
         return scroll
     }
 
-    override fun onSecond() { if ((AppGraph.routeTrip.busRouteId == id) != wasActive) rebuild() }
+    override fun onDispose() { liveCounts.dispose() }
+    override fun onSecond() {
+        liveCounts.tick()
+        if ((AppGraph.routeTrip.busRouteId == id) != wasActive) rebuild()
+    }
 }
 
 /** The stops of a bus or ferry route, with distance and next times. */

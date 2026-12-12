@@ -142,4 +142,4 @@ jobs:
         run: |
           set -euo pipefail
           tag="android-${VERSION_CODE}-${GITHUB_RUN_ID}"
-          gh release create "$tag" "$ASSET_PATH" --target "$GITHUB_SHA" --title "$APPLICATION_NAME v$VERSION_NAME" --notes "Haluvi Navigation v$VERSION_NAME, build $VERSION_CODE. Clarifies live bus location and arrival estimates, and adds geographical data status. Signed Android package and metadata are verified before publication."
+          gh release create "$tag" "$ASSET_PATH" --target "$GITHUB_SHA" --title "$APPLICATION_NAME v$VERSION_NAME" --notes "Haluvi Navigation v$VERSION_NAME, build $VERSION_CODE. Adds current bus counts to route lists and route details, faster live positions, clearer return journeys, and nearby map landmarks with separate RTL next-stop estimates. Signed Android package and metadata are verified before publication."

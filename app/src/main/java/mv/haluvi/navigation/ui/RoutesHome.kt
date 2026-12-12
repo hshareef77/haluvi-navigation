@@ -8,12 +8,14 @@ import mv.haluvi.navigation.data.BusRoute
 import mv.haluvi.navigation.data.BusStopHit
 import mv.haluvi.navigation.nav.BuiltinMaps
 import mv.haluvi.navigation.nav.Phrases
+import mv.haluvi.navigation.transport.BusRouteText
 
 /**
  * Routes: the route type at the top (Bus, Ferry, My routes), a filter below it (area, atoll, Near me), then all
  * routes of that type and filter. Tools (which bus goes there, record, settings) at the bottom.
  */
 class RoutesScreen : Screen() {
+    private val liveCounts = RouteBusCounts(this)
     private val nearButtons = ArrayList<Button>()
     private var nearTick = 0
     private var wasRiding = false
@@ -55,6 +57,7 @@ class RoutesScreen : Screen() {
         val (scroll, ui) = UiBuilder.scrolling(host)
         titleView = ui.title("Routes")
         PlacePick.handler = null
+        liveCounts.clear()
         nearButtons.clear()
         wasRiding = g.routeTrip.active
         if (filters().none { it.first == filter }) filter = "all"
@@ -119,13 +122,17 @@ class RoutesScreen : Screen() {
         }
         ui.info(RTL_CREDIT)
         ui.button("Back") { host.back() }
+        liveCounts.ready(scroll)
         return scroll
     }
 
     private fun routeList(ui: UiBuilder, list: List<BusRoute>, what: String) {
         ui.heading("${list.size} $what")
         list.forEach { r ->
-            ui.button("${routeTitle(r)}, ${r.stops.size} stops" + if (r.edited) ", changed by you" else "") { host.show { BusRouteScreen(r.id) } }
+            val name = if (r.fromRtl && r.kind == BusRoute.KIND_BUS) BusRouteText.journey(r) else routeTitle(r)
+            val suffix = " ${r.stops.size} stops." + (if (r.edited) " Changed by you." else "")
+            val button = ui.button("$name$suffix") { host.show { BusRouteScreen(r.id) } }
+            liveCounts.bind(button, r, "$name ", suffix)
         }
     }
 
@@ -141,7 +148,10 @@ class RoutesScreen : Screen() {
         ui.heading("${mineBus.size + trips.size} of my routes")
         if (mineBus.isEmpty() && trips.isEmpty()) ui.info("None yet. Make one with New route, record one on a ride, or change a bus or ferry route.")
         mineBus.forEach { r ->
-            ui.button("${routeTitle(r)}, ${r.stops.size} stops, " + if (r.builtin) "changed by you" else "recorded by you") { host.show { BusRouteScreen(r.id) } }
+            val name = if (r.fromRtl && r.kind == BusRoute.KIND_BUS) BusRouteText.journey(r) else routeTitle(r)
+            val prefix = "$name ${r.stops.size} stops, " + (if (r.builtin) "changed by you. " else "recorded by you. ")
+            val button = ui.button(prefix.trim()) { host.show { BusRouteScreen(r.id) } }
+            liveCounts.bind(button, r, prefix)
         }
         trips.forEach { t -> ui.button("${t.name}, ${t.stops.size} stops") { host.show { RouteEditScreen(t.id) } } }
     }
@@ -156,7 +166,8 @@ class RoutesScreen : Screen() {
 
     private fun hitLabel(h: BusStopHit): String {
         val t = nextTimes(h.stop).takeIf { it.isNotBlank() }?.let { ", $it" } ?: ""
-        return "${routeTitle(h.route)}: ${stopName(h.route, h.stop)}${distText(h.stop.lat, h.stop.lon)}$t"
+        val name = if (h.route.fromRtl && h.route.kind == BusRoute.KIND_BUS) BusRouteText.journey(h.route) else routeTitle(h.route)
+        return "$name Stop: ${stopName(h.route, h.stop)}${distText(h.stop.lat, h.stop.lon)}$t"
     }
 
     private fun nearList(ui: UiBuilder) {
@@ -165,7 +176,11 @@ class RoutesScreen : Screen() {
         if (hits == null) { ui.info("Waiting for GPS, to find the stops near you."); return }
         if (hits.isEmpty()) { ui.info(nothingNear(word)); return }
         ui.heading("${hits.size} $word routes near me, nearest first")
-        hits.forEach { h -> nearButtons.add(ui.button(hitLabel(h)) { host.show { BusRouteScreen(h.route.id, h.index) } }) }
+        hits.forEach { h ->
+            val button = ui.button(hitLabel(h)) { host.show { BusRouteScreen(h.route.id, h.index) } }
+            nearButtons.add(button)
+            liveCounts.bind(button, h.route, hitLabel(h) + ". ")
+        }
     }
 
     /** "No bus stops within 500 meters. The nearest is Maaveyo Maizaan, on R10, 1.2 kilometers, 3 o'clock." */
@@ -178,18 +193,24 @@ class RoutesScreen : Screen() {
             ", ${Phrases.distance(far.distance)}, ${Phrases.where(AppGraph.compass.heading, Geo.bearing(f.lat, f.lon, far.stop.lat, far.stop.lon))}."
     }
 
+    override fun onDispose() { liveCounts.dispose() }
+
     override fun onSecond() {
+        liveCounts.tick()
         if (AppGraph.routeTrip.active != wasRiding) { rebuild(); return }
         if (type == "mine" || filter != "near") return
         if (++nearTick < 10) return
         nearTick = 0
         val hits = nearHits() ?: return
         if (hits.size != nearButtons.size) { rebuild(); return }
+        liveCounts.clear()
         hits.forEachIndexed { i, h ->
             val b = nearButtons[i]
             b.text = hitLabel(h)
+            liveCounts.bind(b, h.route, hitLabel(h) + ". ")
             b.setOnClickListener { host.show { BusRouteScreen(h.route.id, h.index) } }
         }
+        liveCounts.tick()
     }
 
     companion object {

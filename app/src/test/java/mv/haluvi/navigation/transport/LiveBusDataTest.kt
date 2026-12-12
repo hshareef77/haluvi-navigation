@@ -94,8 +94,8 @@ class LiveBusDataTest {
     }
     @Test fun nextStopEstimateNeedsNoSelectedStop() {
         val s = snapshot(arrivals = listOf(arrival(4)))
-        assertEquals("Next: Tow Yard, about 4 minutes.", BusArrivalText.nextSummary(s, "C1"))
-        assertEquals("Next: Tow Yard, arriving.", BusArrivalText.nextSummary(snapshot(arrivals = listOf(arrival(0))), "C1"))
+        assertEquals("Next stop: Tow Yard, about 4 minutes.", BusArrivalText.nextSummary(s, "C1"))
+        assertEquals("Next stop: Tow Yard, arriving.", BusArrivalText.nextSummary(snapshot(arrivals = listOf(arrival(0))), "C1"))
         assertNull(BusArrivalText.nextSummary(s, "OTHER"))
     }
     @Test fun positionsAreAvailableBeforeAnyEstimateResponse() {
@@ -154,7 +154,7 @@ class LiveBusDataTest {
         assertTrue(state.positionsFresh(3000))
     }
     @Test fun tenSecondRequestDoesNotTurnFifteenSecondPollingIntoTwentyFive() {
-        val schedule = BusPollSchedule()
+        val schedule = BusPollSchedule(BusPollSchedule.ARRIVAL_INTERVAL)
         schedule.started(0)
         schedule.succeeded() // Response at 10 seconds does not move the deadline.
         assertFalse(schedule.due(10000, false))
@@ -163,7 +163,7 @@ class LiveBusDataTest {
         assertEquals(15000L, schedule.nextAt)
     }
     @Test fun overdueRequestNeverOverlapsOrAddsAnotherInterval() {
-        val schedule = BusPollSchedule()
+        val schedule = BusPollSchedule(BusPollSchedule.ARRIVAL_INTERVAL)
         schedule.started(0)
         assertFalse(schedule.due(20000, true))
         schedule.succeeded()
@@ -173,7 +173,7 @@ class LiveBusDataTest {
         assertFalse(schedule.due(20000, false))
     }
     @Test fun eachFeedHasAnIndependentDeadlineAndBackoff() {
-        val position = BusPollSchedule(); val arrival = BusPollSchedule()
+        val position = BusPollSchedule(); val arrival = BusPollSchedule(BusPollSchedule.ARRIVAL_INTERVAL)
         position.started(0); arrival.started(0)
         arrival.failed(10000)
         position.succeeded()
@@ -182,6 +182,50 @@ class LiveBusDataTest {
         assertTrue(arrival.due(25000, false))
         arrival.failed(26000)
         assertEquals(56000L, arrival.nextAt)
+    }
+
+    @Test fun sevenSecondPositionsDoNotWaitForArrivalRequests() {
+        val positions = BusPollSchedule()
+        val arrivals = BusPollSchedule(BusPollSchedule.ARRIVAL_INTERVAL)
+        positions.started(1000); arrivals.started(1000)
+        assertFalse(positions.due(7999, false))
+        assertTrue(positions.due(8000, false))
+        assertFalse(positions.due(8000, true))
+        assertFalse(arrivals.due(8000, false))
+        assertTrue(arrivals.due(16000, false))
+        positions.cancelled()
+        assertTrue(positions.due(1001, false))
+    }
+    @Test fun movementStillWorksWithSevenSecondPositions() {
+        val motion = BusMotion()
+        motion.update(snapshot(1000))
+        motion.update(snapshot(8000, listOf(bus.copy(lat = 4.201))))
+        assertTrue(motion.moving("C1"))
+    }
+    @Test fun routeCountsDistinguishEmptyStaleFailedAndUnknown() {
+        val state = LiveBusState()
+        assertEquals("Checking live buses…", BusCountText.label(state, 1000))
+        state.acceptPositions(listOf(bus), 1000)
+        assertEquals("1 bus currently on this route.", BusCountText.label(state, 2000))
+        state.acceptPositions(listOf(bus, bus.copy(code = "C2")), 3000)
+        assertEquals("2 buses currently on this route.", BusCountText.label(state, 3000))
+        assertEquals("Live count out of date. Updating…", BusCountText.label(state, 50000))
+        state.failPositions()
+        assertEquals("Live information unavailable.", BusCountText.label(state, 50000))
+        state.acceptPositions(emptyList(), 50000)
+        assertEquals("No buses currently shown.", BusCountText.label(state, 50000))
+    }
+    @Test fun landmarkTextDoesNotCallADistantPlaceNearby() {
+        assertEquals("Near Carnival.", BusPlaceText.nearby("Carnival", 60.0))
+        assertNull(BusPlaceText.nearby("Carnival", 151.0))
+        assertNull(BusPlaceText.nearby("", 10.0))
+        assertNull(BusPlaceText.nearby("Carnival", Double.NaN))
+    }
+
+    @Test fun tiedNextStopEstimatesUseRtlsStopOrderNotNearestMapPlace() {
+        val later = arrival(1, stop = "later").copy(stopOrder = 100)
+        val next = arrival(1, stop = "next").copy(stopOrder = 65)
+        assertEquals("next", BusArrivalText.next(snapshot(arrivals = listOf(later, next)), "C1")?.stopCode)
     }
 
 }

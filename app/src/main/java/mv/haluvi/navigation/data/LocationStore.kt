@@ -346,6 +346,11 @@ class LocationStore(private val context: Context, private val islands: IslandRep
             .toList()
     }
 
+    /** Nearby named map/user places, without sorting the entire country for every bus.
+     * Bus stops and road records stay separate from the landmark description. */
+    @Synchronized
+    fun nearestBusLandmark(lat: Double, lon: Double): PlaceHit? = nearbyBusLandmark(_items, lat, lon)
+
     fun filtered(query: String = "", category: String = "all"): List<SavedLocation> {
         val q = query.trim().lowercase()
         return _items.filter { (category == "all" || it.categoryId == category) && (q.isEmpty() || it.name.lowercase().contains(q) || it.islandName.lowercase().contains(q)) }
@@ -529,4 +534,18 @@ internal fun dedupeRoads(list: List<DownloadedRoad>): List<DownloadedRoad> {
         }
     }
     return if (best.size == list.size) list else best.values.toList()
+}
+
+
+/** Closest named landmark within 150 m; route stop selection remains RTL's responsibility. */
+internal fun nearbyBusLandmark(places: List<SavedLocation>, lat: Double, lon: Double): PlaceHit? {
+    var nearest: SavedLocation? = null
+    var distance = 150.0
+    for (place in places) {
+        if (place.name.isBlank() || place.categoryId == "bus" || place.categoryId == "ferry" || place.categoryId == "road") continue
+        if (kotlin.math.abs(place.lat - lat) > 0.0014 || kotlin.math.abs(place.lon - lon) > 0.0014) continue
+        val d = Geo.distance(lat, lon, place.lat, place.lon)
+        if (d <= distance) { nearest = place; distance = d }
+    }
+    return nearest?.let { PlaceHit(it, distance, Geo.bearing(lat, lon, it.lat, it.lon)) }
 }

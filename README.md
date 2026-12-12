@@ -26,10 +26,16 @@ It replaces the earlier Android Lua "Navigating Assistant" app and keeps all of 
     protected areas. Distances are approximate reference-point distances, not navigation-grade chart guidance.
   - Island alerts in background: announcements and notifications at sea without opening the app.
 - **Routes** (bus, ferry or both): stops in order, each a place or an island (islands use their outline).
-  - **Live buses** inside each RTL bus route: view buses before travelling, open a bus for its reported
-    position, next reported stop and RTL arrival estimate without choosing a stop. Choose another arrival stop if needed.
-    Positions and estimates update independently as each response arrives, on separate 15-second start-to-start schedules while the screen
-    is visible, with retry backoff when unavailable. Stable controls retain screen-reader focus. Optional
+  - **Live buses**: each visible RTL bus route shows its current bus count before opening it, and the route's
+    Live buses button also shows the count. Route labels keep RTL's named destination and explain return legs.
+    Each bus has one accessible line with a nearby named place from the phone's existing OSM, Google or personal
+    map data, followed by the next reported RTL stop and arrival estimate without choosing a stop. Landmarks never
+    determine the next stop. If no mapped landmark is within 150 metres, a nearby bus stop is explicitly named
+    as a bus stop; otherwise the nearby place is unavailable. Choose another arrival stop if needed.
+    Positions refresh every 7 seconds and arrival estimates every 15 seconds, independently and immediately on
+    response, with retry backoff when unavailable. Only visible route rows are checked (up to three concurrent
+    requests), and fresh positions are reused between screens. Failed or stale counts are never described as zero.
+    Stable controls retain screen-reader focus. Optional
     approaching alerts default to off. Live data is credited to RTL and requires internet; location permission
     is not needed for checking a route. Unchanged coordinates are never described as a stopped bus. Receipt
     time is shown because the public feed does not provide a GPS-fix timestamp or accuracy.
