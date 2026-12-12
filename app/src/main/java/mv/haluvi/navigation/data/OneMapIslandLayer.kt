@@ -57,6 +57,13 @@ internal object OneMapIslandLayer {
         Unit
     }
 
+    data class Status(val count: Int, val updatedAt: Long, val storageBytes: Long)
+
+    fun status(context: Context): Status {
+        load(context)
+        return Status(cache.size, downloadedAt, file(context).length())
+    }
+
     fun officialAt(context: Context, lat: Double, lon: Double): OfficialIsland? {
         load(context)
         return cache.asSequence()

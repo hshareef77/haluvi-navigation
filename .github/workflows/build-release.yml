@@ -142,4 +142,4 @@ jobs:
         run: |
           set -euo pipefail
           tag="android-${VERSION_CODE}-${GITHUB_RUN_ID}"
-          gh release create "$tag" "$ASSET_PATH" --target "$GITHUB_SHA" --title "$APPLICATION_NAME v$VERSION_NAME" --notes "Signed Android release. Version code $VERSION_CODE. Package and file metadata verified before publication. Central update distribution still requires explicit approval."
+          gh release create "$tag" "$ASSET_PATH" --target "$GITHUB_SHA" --title "$APPLICATION_NAME v$VERSION_NAME" --notes "Haluvi Navigation v$VERSION_NAME, build $VERSION_CODE. Clarifies live bus location and arrival estimates, and adds geographical data status. Signed Android package and metadata are verified before publication."

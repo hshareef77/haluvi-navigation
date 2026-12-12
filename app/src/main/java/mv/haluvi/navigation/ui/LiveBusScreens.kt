@@ -49,9 +49,17 @@ class LiveBusSession(val route: BusRoute) {
         if (!fresh(now)) return "Previous positions shown. Refreshing…"
         val count = if (s.buses.isEmpty()) "No buses currently reported." else
             "${s.buses.size} ${if (s.buses.size == 1) "bus" else "buses"}."
-        val seconds = ((now - s.receivedAt).coerceAtLeast(0) / 1000)
-        val received = if (seconds < 5) "Received just now." else "Received $seconds seconds ago."
-        return "$count $received" + if (s.arrivalsAvailable) "" else " Arrival times unavailable."
+        val positionSeconds = ((now - s.receivedAt).coerceAtLeast(0) / 1000)
+        val positionAge = if (positionSeconds < 5) "just now" else "$positionSeconds seconds ago"
+        val arrivalSeconds = ((now - s.arrivalsReceivedAt).coerceAtLeast(0) / 1000)
+        val arrivalAge = when {
+            arrivalSeconds < 5 -> "just now"
+            arrivalSeconds < 60 -> "$arrivalSeconds seconds ago"
+            else -> "${arrivalSeconds / 60} minutes ago"
+        }
+        val arrivalStatus = if (s.arrivalsAvailable) "RTL arrival estimates updated $arrivalAge."
+            else "RTL arrival estimates are unavailable."
+        return "$count Bus positions received $positionAge. $arrivalStatus"
     }
     fun position(bus: LiveBus): String {
         val nearest = route.stops.minByOrNull { Geo.distance(bus.lat, bus.lon, it.lat, it.lon) }
@@ -71,8 +79,13 @@ class LiveBusSession(val route: BusRoute) {
         val arrival = chosenStop?.takeUnless { it.code == next?.stopCode }?.let { stop -> BusArrivalText.atStop(s, bus.code, stop.code)?.let {
             " ${BusArrivalText.time(it.minutes)} at ${stop.name}."
         } } ?: ""
-        return "Bus ${bus.number}. $direction${position(bus)}" +
-            (BusArrivalText.nextSummary(s, bus.code)?.let { " $it" } ?: "") + arrival
+        val nextSummary = BusArrivalText.nextSummary(s, bus.code)
+        val nextStatus = when {
+            nextSummary != null -> " $nextSummary"
+            !s.arrivalsAvailable -> " Next-stop estimate unavailable because RTL arrival data is unavailable."
+            else -> " No next-stop estimate was reported for this bus."
+        }
+        return "Bus ${bus.number}. $direction${position(bus)}" + nextStatus + arrival
     }
     fun receivedText(now: Long): String {
         val s = snapshot ?: return "Not received yet."
