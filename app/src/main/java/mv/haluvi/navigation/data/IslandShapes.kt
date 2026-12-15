@@ -200,7 +200,7 @@ class IslandShapes(private val context: Context, private val islands: IslandRepo
     private fun toJson(m: Map<String, String>): JSONObject { val o = JSONObject(); m.forEach { (k, v) -> o.put(k, v) }; return o }
 
     private fun extraIsland(key: String, name: String, lat: Double, lon: Double, type: String): Island =
-        Island(-1, -1, name, lat, lon).also { it.key = key; it.type = type }
+        Island(-1, -1, correctedExtraIslandName(key, name), lat, lon).also { it.key = key; it.type = type }
 
     /** Moves islands with a corrected position to the middle of their real outline. */
     private fun applyCorrections() {
@@ -351,9 +351,11 @@ class IslandShapes(private val context: Context, private val islands: IslandRepo
         val official = OneMapIslandLayer.officialAt(context, lat, lon)
         if (official != null) {
             val officialName = normalizeName(official.name)
-            (islands.allIslands + extras).firstOrNull {
+            (islands.allIslands + extras).asSequence().filter {
                 normalizeName(it.name) == officialName || normalizeName(it.originalName) == officialName
-            }?.let { return it }
+            }.map { it to Geo.distance(it.lat, it.lon, official.center.lat, official.center.lon) }
+                .filter { (_, distance) -> distance <= 5000 }
+                .minByOrNull { it.second }?.let { return it.first }
         }
         return nearby(lat, lon, 15_000.0).filter { it.shore == 0.0 && has(it.island.key) }
             .minByOrNull { it.centre }?.island
@@ -470,3 +472,7 @@ class IslandShapes(private val context: Context, private val islands: IslandRepo
         fun centroid(ring: List<LatLon>): LatLon = LatLon(ring.sumOf { it.lat } / ring.size, ring.sumOf { it.lon } / ring.size)
     }
 }
+
+/** OneMap Laamu feature 706 contains the legacy outline centre. Keep the key used by saved data. */
+internal fun correctedExtraIslandName(key: String, name: String): String =
+    if (key == "osm:Kaadedhdhoo@1.859,73.522" && name.equals("Kaadedhdhoo", ignoreCase = true)) "Kadhdhoo" else name
