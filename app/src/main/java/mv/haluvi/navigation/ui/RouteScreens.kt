@@ -7,6 +7,9 @@ import mv.haluvi.navigation.core.Geo
 import mv.haluvi.navigation.data.Island
 import mv.haluvi.navigation.data.RouteStop
 import mv.haluvi.navigation.data.TripRoute
+import mv.haluvi.navigation.data.SavedLocation
+import mv.haluvi.navigation.data.TravelMode
+import mv.haluvi.navigation.nav.Destination
 import mv.haluvi.navigation.nav.Phrases
 import mv.haluvi.navigation.nav.stopDistance
 
@@ -185,21 +188,33 @@ class RouteTripScreen : Screen() {
     private var next: TextView? = null
     private var progress: TextView? = null
     private var wasActive = false
+    private var live: LiveBusSession? = null
 
     override fun create(): View {
         val trip = AppGraph.routeTrip
         val r = trip.route
+        live = trip.busRouteId?.let(::originalRtlBus)?.let(LiveBusSessions::get)
         wasActive = r != null
         if (r == null) {
             val (scroll, ui) = UiBuilder.scrolling(host)
             titleView = ui.title(trip.lastMessage.ifBlank { "Ride stopped" })
             next = null; progress = null
+            trip.onwardDestination?.let { destination ->
+                ui.button("I'm off. Walk to ${destination.name}") {
+                    if (!host.hasLocationPermission()) { host.requestPermissionsIfNeeded(); return@button }
+                    trip.takeOnwardDestination()
+                    Selection.placeTo = destination
+                    AppGraph.nav.start(Destination.of(destination), TravelMode.WALKING)
+                    host.showNavigation()
+                }
+            }
             ui.button("Back") { host.back() }
             ui.button("Home") { host.showHome() }
             return scroll
         }
         val (root, ui, bar) = UiBuilder.withBottomBar(host)
-        titleView = ui.title("Riding ${r.name}" + (trip.targetStop?.let { " to ${it.name}" } ?: ""))
+        val stage = if (trip.waitingToBoard) "Board" else "Riding"
+        titleView = ui.title("$stage ${r.name}" + (trip.targetStop?.let { " to ${it.name}" } ?: ""))
         // Double tap the Next card to hear it again.
         next = ui.card(nextText()).also { c ->
             c.isClickable = true
@@ -207,6 +222,22 @@ class RouteTripScreen : Screen() {
             androidx.core.view.ViewCompat.replaceAccessibilityAction(c, androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_CLICK, "hear again", null)
         }
         progress = ui.info(progressText())
+        if (trip.waitingToBoard) {
+            val boarding = trip.journey?.occurrences?.firstOrNull()?.stop
+            // Island-only ferry stops give the island position. A walking destination needs an actual terminal.
+            if (boarding != null && !r.stops.first().isIsland) {
+                ui.button("Walk to boarding stop") {
+                    val stop = SavedLocation(SavedLocation.newId(), boarding.name, boarding.lat, boarding.lon, 0.0)
+                    AppGraph.nav.start(Destination.of(stop), TravelMode.WALKING)
+                    host.show { NavigationScreen(returnToRide = true) }
+                }
+            }
+            ui.button("I'm on board", color = UiColors.BUTTON_ON) {
+                AppGraph.nav.stop(silent = true)
+                trip.confirmBoarded()
+                rebuild()
+            }
+        }
         // The same two rows as place and island navigation.
         val g = AppGraph
         val target = trip.targetStop?.name ?: "my stop"
@@ -229,7 +260,7 @@ class RouteTripScreen : Screen() {
                     host.say(if (g.explore.active) "Explore on" else "Explore off"); rebuild()
                 }
             },
-            "Stop" to { trip.stop(); rebuild() }
+            "Stop" to { if (trip.waitingToBoard) g.nav.stop(silent = true); trip.stop(); rebuild() }
         )
         return root
     }
@@ -252,18 +283,44 @@ class RouteTripScreen : Screen() {
         val trip = AppGraph.routeTrip
         val n = trip.nextStop ?: return trip.lastMessage.ifBlank { "Starting." }
         val f = AppGraph.location.fix
-        val d = f?.let { ", " + Phrases.distance(stopDistance(n, it.lat, it.lon)) } ?: ""
-        return (if (trip.nextIndex == trip.targetIndex) "Your stop is next: " else "Next stop: ") + n.name + d + "."
+        val d = f?.let {
+            ", " + Phrases.distance(stopDistance(n, it.lat, it.lon)) + if (n.isIsland) " to the island" else " away, straight line"
+        } ?: ""
+        val label = when {
+            trip.waitingToBoard -> "Boarding stop: "
+            trip.nextIndex == trip.targetIndex -> "Your stop is next: "
+            else -> "Next stop: "
+        }
+        val arrival = nextEstimate()?.text()?.replaceFirstChar(Char::lowercase)?.let { ", $it" }.orEmpty()
+        return label + n.name + d + arrival + "."
+    }
+
+    private fun nextEstimate(): mv.haluvi.navigation.transport.BusProgressTracker.Estimate? {
+        val trip = AppGraph.routeTrip
+        val session = live ?: return null
+        val code = trip.matchedBusCode ?: return null
+        val next = trip.nextOccurrence ?: return null
+        if (!session.matchesUpcoming(code, next)) return null
+        return session.officialStop(next)?.let { session.estimate(code, it) }
     }
 
     /** "4 stops left. Your stop: Maaveyo Magu." */
     private fun progressText(): String {
         val trip = AppGraph.routeTrip
         val t = trip.targetStop ?: return ""
+        if (trip.waitingToBoard) return "Confirm when you are on board. Your stop: ${t.name}."
         val left = trip.stopsLeft
         val v = AppGraph.location.fix?.speedMps
         val speed = if (v == null || v < 0.5) "" else ", ${(v * 3.6).toInt()} km/h"
-        return (if (left == 1) "1 stop left" else "$left stops left") + ", your stop: ${t.name}$speed."
+        val destinationEta = trip.matchedBusCode?.let { code ->
+            val session = live ?: return@let null
+            val next = trip.nextOccurrence ?: return@let null
+            if (!session.matchesUpcoming(code, next)) return@let null
+            trip.journey?.occurrences?.lastOrNull()?.let(session::officialStop)?.let { session.estimate(code, it) }
+        }?.text()?.replaceFirstChar(Char::lowercase)?.let { ", destination $it" }.orEmpty()
+        val bridge = AppGraph.location.fix?.let { mv.haluvi.navigation.nav.SurfaceClassifier.classify(it) as? mv.haluvi.navigation.nav.LocationSurface.Bridge }
+        val place = bridge?.let { " On ${it.label}." }.orEmpty()
+        return (if (left == 1) "1 stop left" else "$left stops left") + ", your stop: ${t.name}$destinationEta$speed.$place"
     }
 
     /** The last announcement, and fixing a bus route on a ride (saved for your next rides). */
@@ -271,14 +328,34 @@ class RouteTripScreen : Screen() {
         val trip = AppGraph.routeTrip
         val opts = ArrayList<Pair<String, () -> Unit>>()
         opts.add("Last announcement" to { host.speak(trip.lastMessage.ifBlank { "Nothing yet." }) })
+        live?.let { session ->
+            opts.add((if (trip.matchedBusCode == null) "Choose my live bus" else "Change my live bus") to {
+                val buses = session.orderedBuses().takeIf { session.fresh(android.os.SystemClock.elapsedRealtime()) }.orEmpty()
+                if (buses.isEmpty()) host.speak("No current live buses are available. Stop alerts continue using your phone GPS.")
+                else host.show { ChoiceScreen("Choose the bus you are riding", null,
+                    buses.map { bus -> session.label(bus) to { trip.selectLiveBus(bus.code); host.back(); host.back() } } +
+                        ("Use phone GPS only" to { trip.selectLiveBus(null); host.back(); host.back() })) }
+            })
+        }
         val bus = trip.busRouteId?.let { AppGraph.busRoutes.byId(it) }
+        if (bus != null && !trip.waitingToBoard) {
+            opts.add("Correct the next stop" to {
+                val route = trip.route
+                if (route != null) host.show { ChoiceScreen("Which stop is next?", null,
+                    (1..trip.targetIndex).map { i ->
+                        "${route.stops[i].name}, stop $i of this ride" to { trip.correctUpcomingStop(i); host.back(); host.back() }
+                    }) }
+            })
+        }
         if (bus != null && !bus.isFerry) {
             opts.add("A stop is missing here: add it" to {
                 val f = AppGraph.location.fix
                 if (f == null || f.accuracy > 40) host.speak("GPS is not accurate enough. Try again in a moment.")
                 else {
                     val near = AppGraph.store.nearest(f.lat, f.lon, category = "bus").firstOrNull()?.takeIf { it.distance <= 40 }?.loc
-                    val at = (trip.busOnIndex + trip.nextIndex).coerceIn(0, bus.stops.size)
+                    val occurrence = trip.nextOccurrence ?: return@to
+                    val at = bus.stops.indexOfFirst { it === occurrence.stop }
+                    if (at < 0) { host.speak("This route changed. Add the stop in the route's stops."); return@to }
                     fun add(n: String, lat: Double, lon: Double) {
                         bus.stops.add(at, mv.haluvi.navigation.data.BusStop(n, lat, lon)); AppGraph.busRoutes.changed(bus)
                         host.speak("Added $n to ${routeTitle(bus)}. It is used from your next ride.")
@@ -287,11 +364,12 @@ class RouteTripScreen : Screen() {
                     else host.show { TextInputScreen("Stop name", "Stop name", "") { n -> add(n, f.lat, f.lon); host.back(); host.back() } }
                 }
             })
-            trip.nextStop?.let { ns ->
+            trip.nextOccurrence?.let { occurrence ->
+                val ns = occurrence.stop
                 opts.add("The next stop, ${ns.name}, is wrong: remove it" to {
                     host.show { ConfirmScreen("Remove ${ns.name} from ${routeTitle(bus)}? It is used from your next ride.", "Remove") {
-                        val at = trip.busOnIndex + trip.nextIndex
-                        if (bus.stops.getOrNull(at)?.name == ns.name) { bus.stops.removeAt(at); AppGraph.busRoutes.changed(bus); host.speak("Removed.") }
+                        val at = bus.stops.indexOfFirst { it === ns }
+                        if (at >= 0) { bus.stops.removeAt(at); AppGraph.busRoutes.changed(bus); host.speak("Removed.") }
                         else host.speak("This route was changed. Remove the stop in the route's stops.")
                         host.back(); host.back()
                     } }
@@ -304,8 +382,9 @@ class RouteTripScreen : Screen() {
     override fun onSecond() {
         val trip = AppGraph.routeTrip
         if (trip.active != wasActive) { rebuild(); return }
-        next?.text = nextText()
-        progress?.text = progressText()
+        if (trip.active) live?.refreshForRide(host.scope)
+        next?.let { val text = nextText(); if (it.text != text) it.text = text }
+        progress?.let { val text = progressText(); if (it.text != text) it.text = text }
     }
 }
 

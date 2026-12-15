@@ -150,11 +150,14 @@ data class DownloadedRoad(
     companion object {
         fun fromJson(o: JSONObject): DownloadedRoad? = runCatching {
             val pts = o.optJSONArray("points") ?: return null
+            if (pts.length() !in 2..100_000) return null
             val points = (0 until pts.length()).map { index ->
                 val p = pts.getJSONArray(index)
-                doubleArrayOf(p.getDouble(0), p.getDouble(1))
+                val lat = p.getDouble(0)
+                val lon = p.getDouble(1)
+                if (lat !in -90.0..90.0 || lon !in -180.0..180.0) return null
+                doubleArrayOf(lat, lon)
             }
-            if (points.size < 2) return null
             val nodes = o.optJSONArray("nodeIds") ?: JSONArray()
             val nodeIds = (0 until nodes.length()).map { nodes.optLong(it) }
             val verified = o.optBoolean("nodeIdsVerified", false) && nodeIds.size == points.size && nodeIds.all { it > 0L }
@@ -359,10 +362,18 @@ class LocationStore(private val context: Context, private val islands: IslandRep
 
     // ---------------- Roads ----------------
 
-    fun saveRoads(islandKey: String, roads: List<DownloadedRoad>) {
+    @Synchronized fun saveRoads(islandKey: String, roads: List<DownloadedRoad>) {
         val arr = JSONArray()
         roads.forEach { r -> arr.put(r.toJson()) }
-        File(roadsDir, safeName(islandKey) + ".json").writeText(arr.toString())
+        val target = File(roadsDir, safeName(islandKey) + ".json")
+        val temporary = File.createTempFile("roads-", ".tmp", roadsDir)
+        try {
+            temporary.writeText(arr.toString())
+            java.nio.file.Files.move(temporary.toPath(), target.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+        } finally {
+            temporary.delete()
+        }
     }
 
     /** Add map roads without deleting existing downloaded roads; stable OSM way IDs prevent repeat-download copies. */
@@ -376,7 +387,7 @@ class LocationStore(private val context: Context, private val islands: IslandRep
     }
 
     /** Keys of islands with downloaded roads. */
-    fun roadIslandKeys(): List<String> = roadsDir.listFiles()?.map { it.name.removeSuffix(".json") }.orEmpty()
+    fun roadIslandKeys(): List<String> = roadsDir.listFiles()?.filter { it.extension == "json" }?.map { it.nameWithoutExtension }.orEmpty()
 
     /** The downloaded roads file of an island as stored (without your road names), for backups and sharing. */
     fun roadsJson(islandKey: String): JSONArray? {
@@ -384,11 +395,18 @@ class LocationStore(private val context: Context, private val islands: IslandRep
         return if (f.exists()) runCatching { JSONArray(f.readText()) }.getOrNull() else null
     }
 
-    /** Restores an island's downloaded roads from a backup, only when the island has none. Returns true when saved. */
-    fun importRoadsJson(islandKey: String, arr: JSONArray): Boolean {
-        val f = File(roadsDir, safeName(islandKey) + ".json")
-        if (f.exists() && runCatching { JSONArray(f.readText()).length() }.getOrDefault(0) > 0) return false
-        f.writeText(arr.toString()); return true
+    /** Restore valid missing ways and topology from older backups. Keep currently installed verified ways. */
+    @Synchronized fun importRoadsJson(islandKey: String, arr: JSONArray): Boolean {
+        if (islandKey.isBlank() || islandKey.length > 160 || arr.length() > 100_000) return false
+        val existing = roadsJson(islandKey)?.let(::readRoads).orEmpty()
+        val merged = addBackupRoads(existing, readRoads(arr))
+        if (merged == existing) return false
+        saveRoads(islandKey, merged)
+        return true
+    }
+
+    private fun readRoads(arr: JSONArray): List<DownloadedRoad> = (0 until arr.length()).mapNotNull { i ->
+        arr.optJSONObject(i)?.let(DownloadedRoad::fromJson)
     }
 
     fun loadRoads(islandKey: String): List<DownloadedRoad> {
@@ -396,7 +414,7 @@ class LocationStore(private val context: Context, private val islands: IslandRep
         if (!f.exists()) return emptyList()
         return runCatching {
             val arr = JSONArray(f.readText())
-            dedupeRoads((0 until arr.length()).mapNotNull { i -> DownloadedRoad.fromJson(arr.getJSONObject(i)) })
+            dedupeRoads(readRoads(arr))
         }.getOrDefault(emptyList()).let { roadNames.apply(islandKey, it) }
     }
 
@@ -504,6 +522,15 @@ internal fun mergeDownloadedRoads(existing: List<DownloadedRoad>, incoming: List
     return result
 }
 
+internal fun addBackupRoads(existing: List<DownloadedRoad>, incoming: List<DownloadedRoad>): List<DownloadedRoad> {
+    val byId = existing.filter { it.osmWayId > 0L }.associateBy { it.osmWayId }
+    val additions = incoming.filter { next ->
+        val old = byId[next.osmWayId]
+        old == null || (!old.nodeIdsVerified && next.nodeIdsVerified)
+    }
+    return if (additions.isEmpty()) existing else dedupeRoads(mergeDownloadedRoads(existing, additions))
+}
+
 private fun sameGeometry(a: List<DoubleArray>, b: List<DoubleArray>): Boolean {
     fun encode(points: List<DoubleArray>) = points.joinToString(";") {
         (it[0] * 1e7).toLong().toString() + "," + (it[1] * 1e7).toLong().toString()
@@ -518,13 +545,18 @@ private fun sameGeometry(a: List<DoubleArray>, b: List<DoubleArray>): Boolean {
  */
 internal fun dedupeRoads(list: List<DownloadedRoad>): List<DownloadedRoad> {
     fun key(r: DownloadedRoad): String {
-        val f = r.points.joinToString(";") { String.format(java.util.Locale.US, "%.5f,%.5f", it[0], it[1]) }
-        val b = r.points.asReversed().joinToString(";") { String.format(java.util.Locale.US, "%.5f,%.5f", it[0], it[1]) }
-        return if (f < b) f else b
+        val f = r.points.joinToString(";") { String.format(java.util.Locale.US, "%.7f,%.7f", it[0], it[1]) }
+        val b = r.points.asReversed().joinToString(";") { String.format(java.util.Locale.US, "%.7f,%.7f", it[0], it[1]) }
+        return mv.haluvi.navigation.nav.roadLayer(r) + "@" + if (f < b) f else b
     }
+    val geometryKeys = list.associateWith(::key)
+    val idsByGeometry = list.filter { it.osmWayId > 0L }.groupBy { geometryKeys.getValue(it) }
+        .mapValues { (_, roads) -> roads.map { it.osmWayId }.distinct() }
     val best = LinkedHashMap<String, DownloadedRoad>()
     for (r in list) {
-        val k = key(r)
+        val geometry = geometryKeys.getValue(r)
+        val osm = r.osmWayId.takeIf { it > 0L } ?: idsByGeometry[geometry]?.singleOrNull()
+        val k = osm?.let { "osm:$it" } ?: geometry
         val old = best[k]
         best[k] = when {
             old == null -> r

@@ -4,9 +4,11 @@ import mv.haluvi.navigation.AppGraph
 import mv.haluvi.navigation.core.Geo
 import mv.haluvi.navigation.core.LatLon
 import mv.haluvi.navigation.data.DownloadedRoad
+import mv.haluvi.navigation.data.BusRouteTopology
 import mv.haluvi.navigation.data.TravelMode
 import mv.haluvi.navigation.net.Route
 import mv.haluvi.navigation.net.RouteStep
+import mv.haluvi.navigation.transport.BusRouteGeometry
 import java.util.Locale
 import java.util.PriorityQueue
 import kotlin.math.abs
@@ -20,7 +22,6 @@ import kotlin.math.roundToInt
 object OfflineRouter {
     private const val WALK_MPS = 1.3
     private const val DRIVE_MPS = 7.0
-    private val NOT_FOR_DRIVING = setOf("footway", "path", "steps", "pedestrian", "cycleway", "bridleway", "corridor", "platform")
 
     private class Edge(val to: Int, val length: Double, val road: Int)
     private val MAJOR = setOf("primary", "secondary", "tertiary")
@@ -28,37 +29,29 @@ object OfflineRouter {
 
     private class Graph {
         val nodes = ArrayList<LatLon>()
-        val index = HashMap<String, Int>()
-        private val coordinateIndex = HashMap<String, Int>()
-        private val verifiedNodeIds = HashMap<Int, Long>()
+        private val osmNodes = HashMap<Long, Int>()
+        private val legacyNodes = HashMap<String, Int>()
+        private val nodesAtCoordinate = HashMap<String, MutableSet<Int>>()
         val adj = ArrayList<MutableList<Edge>>()
-        fun node(p: LatLon, verifiedOsmNodeId: Long? = null): Int {
-            val coord = String.format(Locale.US, "coord:%.7f,%.7f", p.lat, p.lon)
-            val id = verifiedOsmNodeId?.takeIf { it > 0L }
-            if (id != null) {
-                index["osm:$id"]?.let { return it }
-                // Join an older coordinate-only backup to a verified node only when that
-                // coordinate has not already been assigned a conflicting OSM node ID.
-                val oldCoordinateNode = coordinateIndex[coord]
-                if (oldCoordinateNode != null && oldCoordinateNode !in verifiedNodeIds) {
-                    index["osm:$id"] = oldCoordinateNode
-                    verifiedNodeIds[oldCoordinateNode] = id
-                    return oldCoordinateNode
-                }
-                val created = nodes.size
-                nodes.add(p); adj.add(ArrayList())
-                index["osm:$id"] = created
-                coordinateIndex.putIfAbsent(coord, created)
-                verifiedNodeIds[created] = id
-                return created
-            }
-            coordinateIndex[coord]?.let { return it }
-            val created = nodes.size
-            nodes.add(p); adj.add(ArrayList())
-            coordinateIndex[coord] = created
-            index[coord] = created
-            return created
+
+        fun newNode(p: LatLon): Int {
+            val index = nodes.size
+            nodes.add(p)
+            adj.add(ArrayList())
+            return index
         }
+
+        fun node(p: LatLon, layer: String, verifiedOsmNodeId: Long?): Int {
+            val coord = coordinateKey(p.lat, p.lon, layer)
+            if (verifiedOsmNodeId != null) {
+                val verified = osmNodes.getOrPut(verifiedOsmNodeId) { newNode(p) }
+                nodesAtCoordinate.getOrPut(coord) { HashSet() }.add(verified)
+                return verified
+            }
+            val verified = nodesAtCoordinate[coord]?.singleOrNull()
+            return verified ?: legacyNodes.getOrPut(coord) { newNode(p) }
+        }
+
         fun addEdge(a: Int, b: Int, road: Int, oneway: Boolean) {
             val d = Geo.distance(nodes[a].lat, nodes[a].lon, nodes[b].lat, nodes[b].lon)
             adj[a].add(Edge(b, d, road))
@@ -83,9 +76,8 @@ object OfflineRouter {
         val candidates = (g.islands.allIslands + g.shapes.extras).filter { isl ->
             isl.key !in keys && listOf(from, to).any { Geo.distance(it.lat, it.lon, isl.lat, isl.lon) <= 15_000 }
         }.sortedBy { minOf(Geo.distance(from.lat, from.lon, it.lat, it.lon), Geo.distance(to.lat, to.lon, it.lat, it.lon)) }.take(25)
-        fun key(p: DoubleArray) = String.format(Locale.US, "%.6f,%.6f", p[0], p[1])
         val nodes = HashSet<String>()
-        roads.forEach { r -> r.points.forEach { nodes.add(key(it)) } }
+        roads.forEach { nodes.addAll(topologyKeys(it)) }
         val loaded = HashMap<String, List<DownloadedRoad>>()
         var grew = true
         var rounds = 0
@@ -95,9 +87,9 @@ object OfflineRouter {
                 if (isl.key in keys) continue
                 val rs = loaded.getOrPut(isl.key) { g.store.loadRoads(isl.key) }
                 if (rs.isEmpty()) continue
-                if (rs.any { r -> r.points.any { key(it) in nodes } }) {
+                if (rs.any { r -> topologyKeys(r).any { it in nodes } }) {
                     keys.add(isl.key); roads.addAll(rs); grew = true
-                    rs.forEach { r -> r.points.forEach { nodes.add(key(it)) } }
+                    rs.forEach { nodes.addAll(topologyKeys(it)) }
                 }
             }
         }
@@ -113,29 +105,69 @@ object OfflineRouter {
      */
     fun route(from: LatLon, to: LatLon, mode: TravelMode): Route? = routes(from, to, mode, 1).firstOrNull()
 
+    /** Use the existing verified road graph once for all legs of a single RTL service. */
+    internal fun busGeometry(topology: BusRouteTopology): BusRouteGeometry {
+        val stops = topology.stops.map { LatLon(it.stop.lat, it.stop.lon) }
+        if (stops.size < 2) return BusRouteGeometry(topology, emptyList())
+        val roads = roadsFor(stops.first(), stops.last()).filter { it.nodeIdsVerified && isMotorAccessAllowed(it) }
+        if (roads.isEmpty()) return BusRouteGeometry(topology, emptyList())
+        val (graph, roadNodes) = buildGraph(roads, TravelMode.DRIVING)
+        val positions = stops.map { nearestSegment(roads, it)?.takeIf { point -> point.distance <= 40.0 } }
+        val snaps = addSnaps(graph, roads, roadNodes, positions.filterNotNull(), TravelMode.DRIVING).iterator()
+        val nodes = positions.map { if (it == null) null else snaps.next().first }
+        val count = if (topology.continuous) stops.size else stops.lastIndex
+        val paths = (0 until count).map { i ->
+            val j = (i + 1) % stops.size
+            val start = nodes[i]
+            val end = nodes[j]
+            if (start == null || end == null) null
+            else astar(graph, start, end) { _, edge -> edge.length }?.takeIf { it.size >= 2 }
+        }
+        val bridgeNames = paths.map { path -> path?.zipWithNext { a, b ->
+            val edge = graph.adj[a].firstOrNull { it.to == b }
+            val road = edge?.let { roads[it.road] }
+            road?.takeIf(::isBridgeOrCauseway)?.name?.takeIf(String::isNotBlank)
+        }.orEmpty() }
+        return BusRouteGeometry(topology, paths.map { path -> path?.map(graph.nodes::get) }, bridgeNames)
+    }
+
+    internal fun walkingDistances(from: LatLon, destinations: List<LatLon>, towardsOrigin: Boolean = false): List<Double?> {
+        return pathDistances(roadsFor(from, from), from, destinations, TravelMode.WALKING, towardsOrigin)
+    }
+
+    internal fun pathDistances(source: List<DownloadedRoad>, from: LatLon, destinations: List<LatLon>, mode: TravelMode,
+                               towardsOrigin: Boolean = false): List<Double?> {
+        val roads = source.filter { if (mode == TravelMode.DRIVING) isMotorAccessAllowed(it) else pedestrianAllowed(it) }
+        if (roads.isEmpty()) return List(destinations.size) { null }
+        val (graph, roadNodes) = buildGraph(roads, mode)
+        val positions = (listOf(from) + destinations).map { nearestSegment(roads, it)?.takeIf { point -> point.distance <= 65.0 } }
+        if (positions.firstOrNull() == null) return List(destinations.size) { null }
+        val snapped = addSnaps(graph, roads, roadNodes, positions.filterNotNull(), mode).iterator()
+        val start = snapped.next()
+        return positions.drop(1).map { position ->
+            if (position == null) null else {
+                val end = snapped.next()
+                val (a, b) = if (towardsOrigin) end to start else start to end
+                astar(graph, a.first, b.first) { _, edge -> edge.length }?.zipWithNext()?.sumOf { (u, v) ->
+                    Geo.distance(graph.nodes[u].lat, graph.nodes[u].lon, graph.nodes[v].lat, graph.nodes[v].lon)
+                }?.plus(start.second + end.second)
+            }
+        }
+    }
+
     /**
      * Up to [max] clearly different routes, easiest first: fewest turns, named and main roads rather than small lanes,
      * fewest main roads to cross. Alternatives are found by making the roads of earlier routes more costly.
      */
     fun routes(from: LatLon, to: LatLon, mode: TravelMode, max: Int = 3): List<Route> {
         val roads = roadsFor(from, to).filter { road ->
-            if (mode == TravelMode.DRIVING) road.kind !in NOT_FOR_DRIVING
+            if (mode == TravelMode.DRIVING) isMotorAccessAllowed(road)
             else pedestrianAllowed(road)
         }
         if (roads.isEmpty()) return emptyList()
-        val g = Graph()
-        roads.forEachIndexed { ri, r ->
-            var prev = -1
-            for (pointIndex in r.points.indices) {
-                val p = r.points[pointIndex]
-                val osmNodeId = r.nodeIds.getOrNull(pointIndex).takeIf { r.nodeIdsVerified }
-                val n = g.node(LatLon(p[0], p[1]), osmNodeId)
-                if (prev >= 0 && prev != n) g.addEdge(prev, n, ri, mode == TravelMode.DRIVING && r.oneway)
-                prev = n
-            }
-        }
-        val start = snap(g, roads, from) ?: return emptyList()
-        val end = snap(g, roads, to) ?: return emptyList()
+        val (g, roadNodes) = buildGraph(roads, mode)
+        val positions = listOf(from, to).map { nearestSegment(roads, it) ?: return emptyList() }
+        val (start, end) = addSnaps(g, roads, roadNodes, positions, mode)
         val maxSnap = if (mode == TravelMode.WALKING) 150.0 else 250.0
         if (start.second > maxSnap || end.second > maxSnap) return emptyList()
 
@@ -184,37 +216,89 @@ object OfflineRouter {
 
     private fun pedestrianAllowed(road: DownloadedRoad): Boolean = isPedestrianAccessAllowed(road)
 
-    /** Adds the closest point on any road as a node (splitting that road piece). Returns node and distance. */
-    private fun snap(g: Graph, roads: List<DownloadedRoad>, p: LatLon): Pair<Int, Double>? {
-        var best: Triple<Int, Int, Double>? = null // road index, segment index, distance
-        roads.forEachIndexed { ri, r ->
-            for (i in 0 until r.points.size - 1) {
-                val a = r.points[i]; val b = r.points[i + 1]
-                val d = Geo.distanceToSegment(p.lat, p.lon, a[0], a[1], b[0], b[1])
-                if (best == null || d < best!!.third) best = Triple(ri, i, d)
+    private fun coordinateKey(lat: Double, lon: Double, layer: String) =
+        String.format(Locale.US, "%.7f,%.7f,%s", lat, lon, layer)
+
+    private fun topologyKeys(road: DownloadedRoad): List<String> =
+        if (road.nodeIdsVerified) road.nodeIds.map { "osm:$it" }
+        else road.points.map { coordinateKey(it[0], it[1], roadLayer(road)) }
+
+    private fun buildGraph(roads: List<DownloadedRoad>, mode: TravelMode): Pair<Graph, List<IntArray>> {
+        val graph = Graph()
+        val roadNodes = List(roads.size) { IntArray(roads[it].points.size) }
+        // Load verified nodes first. A legacy coordinate can join only one unambiguous node on that level.
+        for (verified in listOf(true, false)) {
+            roads.forEachIndexed { index, road ->
+                if (road.nodeIdsVerified == verified) {
+                    val layer = roadLayer(road)
+                    road.points.forEachIndexed { i, point ->
+                        val id = if (verified) road.nodeIds.getOrNull(i) else null
+                        roadNodes[index][i] = graph.node(LatLon(point[0], point[1]), layer, id)
+                    }
+                }
             }
         }
-        val (ri, si, d) = best ?: return null
-        val r = roads[ri]
-        val a = r.points[si]; val b = r.points[si + 1]
-        // Projection of p on the segment.
-        val k = kotlin.math.cos(Math.toRadians(p.lat))
-        val ax = a[1] * k; val ay = a[0]; val bx = b[1] * k; val by = b[0]; val px = p.lon * k; val py = p.lat
-        val dx = bx - ax; val dy = by - ay
-        val len2 = dx * dx + dy * dy
-        val t = if (len2 <= 0) 0.0 else (((px - ax) * dx + (py - ay) * dy) / len2).coerceIn(0.0, 1.0)
-        val proj = LatLon(a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1]))
-        val nodeIds = r.nodeIds.takeIf { r.nodeIdsVerified }
-        val endpointTolerance = 1e-10
-        val n = when {
-            t <= endpointTolerance -> g.node(LatLon(a[0], a[1]), nodeIds?.getOrNull(si))
-            t >= 1.0 - endpointTolerance -> g.node(LatLon(b[0], b[1]), nodeIds?.getOrNull(si + 1))
-            else -> g.node(proj)
+        roads.forEachIndexed { index, road ->
+            val nodes = roadNodes[index]
+            for (i in 1 until nodes.size) addDirectedEdge(graph, nodes[i - 1], nodes[i], index, road, mode)
         }
-        val na = g.node(LatLon(a[0], a[1]), nodeIds?.getOrNull(si)); val nb = g.node(LatLon(b[0], b[1]), nodeIds?.getOrNull(si + 1))
-        if (n != na) g.addEdge(n, na, ri, false)
-        if (n != nb) g.addEdge(n, nb, ri, false)
-        return n to d
+        return graph to roadNodes
+    }
+
+    private fun addDirectedEdge(graph: Graph, a: Int, b: Int, index: Int, road: DownloadedRoad, mode: TravelMode) {
+        if (a == b) return
+        val direction = roadDirection(road, mode)
+        if (direction < 0) graph.addEdge(b, a, index, true)
+        else graph.addEdge(a, b, index, direction > 0)
+    }
+
+    private data class SegmentPosition(val road: Int, val segment: Int, val fraction: Double, val point: LatLon, val distance: Double)
+
+    private fun nearestSegment(roads: List<DownloadedRoad>, p: LatLon): SegmentPosition? {
+        var best: SegmentPosition? = null
+        val k = kotlin.math.cos(Math.toRadians(p.lat))
+        roads.forEachIndexed { ri, road ->
+            road.points.zipWithNext().forEachIndexed { i, (a, b) ->
+                val d = Geo.distanceToSegment(p.lat, p.lon, a[0], a[1], b[0], b[1])
+                if (d < (best?.distance ?: Double.MAX_VALUE)) {
+                    val dy = b[0] - a[0]
+                    val dx = (b[1] - a[1]) * k
+                    val squaredLength = dx * dx + dy * dy
+                    val fraction = if (squaredLength == 0.0) 0.0 else
+                        (((p.lon - a[1]) * k * dx + (p.lat - a[0]) * dy) / squaredLength).coerceIn(0.0, 1.0)
+                    best = SegmentPosition(ri, i, fraction, LatLon(a[0] + fraction * dy, a[1] + fraction * (b[1] - a[1])), d)
+                }
+            }
+        }
+        return best
+    }
+
+    /** Connect projections only along their own segment, including two stops on the same one-way segment. */
+    private fun addSnaps(graph: Graph, roads: List<DownloadedRoad>, roadNodes: List<IntArray>,
+                         positions: List<SegmentPosition>, mode: TravelMode): List<Pair<Int, Double>> {
+        val result = MutableList(positions.size) { -1 to Double.MAX_VALUE }
+        for ((segment, indices) in positions.indices.groupBy { positions[it].let { p -> p.road to p.segment } }) {
+            val (road, part) = segment
+            val start = roadNodes[road][part]
+            val end = roadNodes[road][part + 1]
+            var previous = start
+            var fraction = 0.0
+            for (i in indices.sortedBy { positions[it].fraction }) {
+                val snap = positions[i]
+                val node = when {
+                    snap.fraction <= 1e-10 -> start
+                    snap.fraction >= 1.0 - 1e-10 -> end
+                    kotlin.math.abs(snap.fraction - fraction) <= 1e-10 -> previous
+                    else -> graph.newNode(snap.point)
+                }
+                addDirectedEdge(graph, previous, node, road, roads[road], mode)
+                result[i] = node to snap.distance
+                previous = node
+                fraction = snap.fraction
+            }
+            addDirectedEdge(graph, previous, end, road, roads[road], mode)
+        }
+        return result
     }
 
     private fun astar(g: Graph, s: Int, t: Int, weight: (Int, Edge) -> Double): List<Int>? {
@@ -419,4 +503,30 @@ internal fun isPedestrianAccessAllowed(road: DownloadedRoad): Boolean {
     if (highway in setOf("motorway", "motorway_link", "construction", "proposed", "raceway")) return false
     if (foot in setOf("no", "private") || (access in setOf("no", "private") && !accessOverride)) return false
     return true
+}
+
+internal fun isMotorAccessAllowed(road: DownloadedRoad): Boolean {
+    val tags = road.tags
+    val highway = road.kind.ifBlank { tags["highway"].orEmpty() }
+    if (highway in setOf("footway", "path", "steps", "pedestrian", "cycleway", "bridleway", "corridor", "platform",
+            "construction", "proposed", "raceway")) return false
+    val access = tags["motorcar"] ?: tags["motor_vehicle"] ?: tags["vehicle"] ?: tags["access"]
+    return access?.lowercase() !in setOf("no", "private", "agricultural", "forestry")
+}
+
+internal fun roadDirection(road: DownloadedRoad, mode: TravelMode): Int {
+    val tag = if (mode == TravelMode.WALKING) road.tags["oneway:foot"] else
+        road.tags["oneway:motorcar"] ?: road.tags["oneway:motor_vehicle"] ?: road.tags["oneway"]
+    return when (tag?.lowercase()) {
+        "-1", "reverse" -> -1
+        "yes", "1", "true" -> 1
+        "no", "0", "false" -> 0
+        else -> if (mode == TravelMode.DRIVING && (road.oneway || road.tags["junction"] == "roundabout")) 1 else 0
+    }
+}
+
+internal fun roadLayer(road: DownloadedRoad): String = road.tags["layer"] ?: when {
+    road.tags["bridge"]?.let { it != "no" } == true -> "1"
+    road.tags["tunnel"]?.let { it != "no" } == true -> "-1"
+    else -> "0"
 }

@@ -9,6 +9,17 @@ import mv.haluvi.navigation.nav.isPedestrianAccessAllowed
 import mv.haluvi.navigation.net.OpenStreetMap
 
 class OfflineRecordPreservationTest {
+    @Test fun restoringRoadsPreservesVerifiedTopologyAndKeepsCoincidentDistinctWays() {
+        val current = DownloadedRoad("Bridge", listOf(doubleArrayOf(4.17, 73.5), doubleArrayOf(4.171, 73.501)),
+            "primary", osmWayId = 901, nodeIds = listOf(12, 13), nodeIdsVerified = true, tags = mapOf("layer" to "1"))
+        val outdated = current.copy(name = "Older name", nodeIds = emptyList(), nodeIdsVerified = false)
+        val coincident = current.copy(name = "Other way", osmWayId = 902, nodeIds = listOf(22, 23))
+        val restored = addBackupRoads(listOf(current), listOf(outdated, coincident))
+        assertEquals(listOf("Bridge", "Other way"), restored.map { it.name })
+        assertEquals(listOf(12L, 13L), restored.first().nodeIds)
+        assertEquals(restored, addBackupRoads(restored, listOf(outdated, coincident)))
+    }
+
     @Test fun downloadedRoadJsonRetainsOsmWayNodesAndPedestrianTags() {
         val response = JSONObject("""{
             "id":901,"nodes":[1001,1002],

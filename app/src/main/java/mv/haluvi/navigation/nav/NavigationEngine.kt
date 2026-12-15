@@ -194,8 +194,12 @@ class NavigationEngine(
     // Start / stop
     // =====================================================================
 
-    fun start(d: Destination) {
+    private var modeOverride: TravelMode? = null
+    val travelMode: TravelMode get() = modeOverride ?: settings.travelMode
+
+    fun start(d: Destination, mode: TravelMode? = null) {
         clearActiveState()
+        modeOverride = mode
         target = d
         startedMs = now
         lastArrivalText = ""
@@ -224,6 +228,8 @@ class NavigationEngine(
     }
 
     private fun clearActiveState() {
+        modeOverride = null
+        routeGen++
         main.removeCallbacks(ticker)
         target = null
         route = null; stepIndex = 0; routeBusy = false
@@ -319,7 +325,7 @@ class NavigationEngine(
     /** Travel direction from GPS movement when moving (reliable in a car or pocket); phone compass when standing. */
     private fun travelHeading(f: Fix): Double = if (isMoving(f)) f.bearing!! else compass.heading
 
-    private fun driving(speed: Double?) = settings.travelMode == TravelMode.DRIVING || (speed ?: 0.0) >= 4.0
+    private fun driving(speed: Double?) = travelMode == TravelMode.DRIVING || (speed ?: 0.0) >= 4.0
 
     private fun roadPointDistance(f: Fix): Double? = route?.steps?.lastOrNull()?.end?.let { Geo.distance(f.lat, f.lon, it.lat, it.lon) }
 
@@ -464,13 +470,13 @@ class NavigationEngine(
             t.kind == NavKind.ISLAND && settings.islandTravelAir -> intArrayOf(100000, 50000, 20000, 10000, 5000)
             t.kind == NavKind.ISLAND -> intArrayOf(20000, 10000, 5000, 2000, 1000)
             // Near the end of a place trip, finalApproach() speaks (100, 50, 30, 10 m).
-            settings.travelMode == TravelMode.DRIVING -> intArrayOf(2000, 1000, 500)
+            travelMode == TravelMode.DRIVING -> intArrayOf(2000, 1000, 500)
             else -> intArrayOf(500, 200)
         }
-        if (t.kind == NavKind.PLACE && dist <= (if (settings.travelMode == TravelMode.DRIVING) 300 else 100)) return
+        if (t.kind == NavKind.PLACE && dist <= (if (travelMode == TravelMode.DRIVING) 300 else 100)) return
         var shouldSpeak = milestones.any { lastDistSpoken > it && d <= it }
         if (!shouldSpeak && now - lastDistSpeakMs >= 60_000) shouldSpeak = true
-        if (shouldSpeak) { lastDistSpeakMs = now; lastDistSpoken = d; speaker.speak(text) }
+        if (shouldSpeak) { lastDistSpeakMs = now; lastDistSpoken = d; speaker.speak(text, flush = false) }
     }
 
     /** Ignores single GPS jumps that would make the distance suddenly grow. */
@@ -571,7 +577,7 @@ class NavigationEngine(
         routeBusy = true
         lastRouteRequestMs = now
         routeMessage = if (route == null) "Getting route." else "Updating route."
-        val mode = settings.travelMode
+        val mode = travelMode
         val targetAtRequest = t
         val genAtRequest = routeGen
         val useGoogle = settings.googleReady
@@ -587,8 +593,8 @@ class NavigationEngine(
                     runCatching { OfflineRouter.route(mv.haluvi.navigation.core.LatLon(f.lat, f.lon), mv.haluvi.navigation.core.LatLon(t.lat, t.lon), mode) }.getOrNull()
                 }
             }
+            if (target != targetAtRequest || routeGen != genAtRequest || travelMode != mode) return@launch
             routeBusy = false
-            if (target != targetAtRequest || routeGen != genAtRequest) return@launch
             val got = r
             if (got != null && got.steps.isNotEmpty()) {
                 val rerouted = route != null || spokenManeuvers.isNotEmpty()
@@ -622,6 +628,8 @@ class NavigationEngine(
     /** Re-requests the route, e.g. after the travel mode changes. */
     fun refreshRoute() {
         if (target?.kind != NavKind.PLACE) return
+        routeGen++
+        routeBusy = false
         route = null
         location.fix?.let { maybeRequestRoute(it, force = true) }
     }
@@ -638,7 +646,7 @@ class NavigationEngine(
     }
 
     private fun advanceSteps(f: Fix, r: Route, speed: Double?): Boolean {
-        val driving = settings.travelMode == TravelMode.DRIVING
+        val driving = travelMode == TravelMode.DRIVING
         var reach = if (driving) 20.0 else 12.0
         if (f.accuracy in 0.0..30.0) reach = max(reach, min(if (driving) 30.0 else 18.0, f.accuracy * 0.8))
         val sp = speed ?: 0.0
@@ -726,7 +734,7 @@ class NavigationEngine(
         val following = r.steps.getOrNull(stepIndex + 1)
         val current = r.steps.getOrNull(stepIndex)
         val d = stepRemaining?.roundToInt()
-        val driving = settings.travelMode == TravelMode.DRIVING
+        val driving = travelMode == TravelMode.DRIVING
         val gSide = lockedSide ?: r.steps.lastOrNull { it.destinationSide.isNotBlank() }?.destinationSide
         val destName = target?.name ?: "destination"
         val arriveText = when (gSide) { "left", "right" -> "$destName on your $gSide"; "ahead" -> "$destName straight ahead"; "near" -> "$destName, close to the road"; else -> "arrive at $destName" }
@@ -784,12 +792,11 @@ class NavigationEngine(
 
     /** True when a turn is very close; Explore stays quiet so it does not talk over the turn. */
     fun imminentManeuver(): Boolean {
-        if (route == null || !isActive) return false
+        val current = route ?: return false
+        if (!isActive || !settings.turnAnnouncementsOn || stepIndex + 1 !in current.steps.indices) return false
         val d = stepLiveRemaining ?: return false
-        return d <= if (settings.travelMode == TravelMode.DRIVING) 60 else 30
+        return d <= if (travelMode == TravelMode.DRIVING) 25 else 8
     }
-
-    fun currentRouteRoadName(): String = route?.steps?.getOrNull(stepIndex)?.roadName.orEmpty()
 
     fun routeStepLines(): List<String> {
         val r = route ?: return emptyList()

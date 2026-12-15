@@ -68,8 +68,7 @@ internal class RouteBusCounts(private val owner: Screen) {
                 try {
                     val buses = client.positions(code)
                     if (generation == epoch) {
-                        session.state.acceptPositions(buses, SystemClock.elapsedRealtime())
-                        session.snapshot?.let { session.motion.update(it) }
+                        session.acceptPositions(buses, SystemClock.elapsedRealtime())
                         session.positionSchedule.succeeded()
                     }
                 } catch (e: CancellationException) {

@@ -21,12 +21,14 @@ data class BusStop(
     /** Ferry stops: the island key ("HA:Dhidhoo"), when known. */
     val island: String = "",
     /** Times the bus leaves this stop, "06:30" (RTL timetable). */
-    val times: List<String> = emptyList()
+    val times: List<String> = emptyList(),
+    val providerOrder: Int? = null
 ) {
     fun toJson(): JSONObject {
         val t = JSONArray(); times.forEach { t.put(it) }
         return JSONObject().put("name", name).put("lat", lat).put("lon", lon).put("osm", osm)
             .put("shelter", shelter).put("bench", bench).put("code", code).put("dv", dv).put("island", island).put("times", t)
+            .put("providerOrder", providerOrder)
     }
 
     /** "with shelter and bench", or "" when not known. */
@@ -40,7 +42,8 @@ data class BusStop(
             val t = o.optJSONArray("times")
             BusStop(o.getString("name"), o.getDouble("lat"), o.getDouble("lon"), o.optLong("osm"),
                 o.optString("shelter"), o.optString("bench"), o.optString("code"), o.optString("dv"), o.optString("island"),
-                if (t == null) emptyList() else (0 until t.length()).map { t.getString(it) })
+                if (t == null) emptyList() else (0 until t.length()).map { t.getString(it) },
+                o.optInt("providerOrder", -1).takeIf { it >= 0 })
         }.getOrNull()
     }
 }
@@ -65,7 +68,9 @@ data class BusRoute(
     val kind: String = KIND_BUS,
     /** "Greater Male", "Addu City", "Zone 1" ... */
     val area: String = "",
-    val fare: String = ""
+    val fare: String = "",
+    val servicePattern: BusServicePattern = BusServicePattern.LINEAR,
+    val rtlDirection: String = "I"
 ) {
     val isFerry: Boolean get() = kind == KIND_FERRY
     val isBoat: Boolean get() = kind == KIND_FERRY || kind == KIND_VESSEL
@@ -85,7 +90,8 @@ data class BusRoute(
         val arr = JSONArray(); stops.forEach { arr.put(it.toJson()) }
         return JSONObject().put("id", id).put("ref", ref).put("name", name).put("from", from).put("to", to)
             .put("operator", operator).put("stops", arr).put("osmId", osmId).put("edited", edited)
-            .put("key", key).put("kind", kind).put("area", area).put("fare", fare)
+            .put("key", key).put("kind", kind).put("area", area).put("fare", fare).put("servicePattern", servicePattern.name)
+            .put("rtlDirection", rtlDirection)
     }
 
     companion object {
@@ -102,7 +108,8 @@ data class BusRoute(
                 (0 until arr.length()).mapNotNull { BusStop.fromJson(arr.getJSONObject(it)) }.toMutableList(),
                 osmId, o.optBoolean("edited"),
                 o.optString("key").ifBlank { if (osmId > 0) "osm:$osmId" else "" },
-                o.optString("kind", KIND_BUS).ifBlank { KIND_BUS }, o.optString("area"), o.optString("fare"))
+                o.optString("kind", KIND_BUS).ifBlank { KIND_BUS }, o.optString("area"), o.optString("fare"),
+                BusServicePattern.from(o.optString("servicePattern")), o.optString("rtlDirection", "I"))
         }.getOrNull()
 
         /** A route from the built-in OpenStreetMap file. */
@@ -127,12 +134,14 @@ data class BusRoute(
                 val t = s.optJSONArray("times")
                 runCatching { BusStop(s.getString("name"), s.getDouble("lat"), s.getDouble("lon"), code = s.optString("code"),
                     dv = s.optString("dv"), island = s.optString("island"),
-                    times = if (t == null) emptyList() else (0 until t.length()).map { t.getString(it) }) }.getOrNull()
+                    times = if (t == null) emptyList() else (0 until t.length()).map { t.getString(it) },
+                    providerOrder = s.optInt("providerOrder", -1).takeIf { it >= 0 }) }.getOrNull()
             }.toMutableList()
             val code = o.getString("code")
             val fare = if (o.has("fare") && !o.isNull("fare")) o.optString("fare") else ""
             BusRoute("rtl_${kind}_$code", o.optString("ref"), o.optString("name"), stops.firstOrNull()?.name ?: "",
-                stops.lastOrNull()?.name ?: "", "RTL", stops, key = "rtl:$kind:$code", kind = kind, area = o.optString("area"), fare = fare)
+                stops.lastOrNull()?.name ?: "", "RTL", stops, key = "rtl:$kind:$code", kind = kind, area = o.optString("area"), fare = fare,
+                servicePattern = BusServicePattern.from(o.optString("servicePattern")), rtlDirection = o.optString("rtlDirection", "I"))
         }.getOrNull()
     }
 }

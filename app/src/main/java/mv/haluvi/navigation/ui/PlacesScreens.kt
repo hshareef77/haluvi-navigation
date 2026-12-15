@@ -36,7 +36,19 @@ fun importBackup(host: MainActivity) {
         host.scope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    val text = host.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } ?: ""
+                    val maxBytes = 256 * 1024 * 1024
+                    val stream = host.contentResolver.openInputStream(uri) ?: error("Backup unavailable")
+                    val text = stream.use {
+                        val out = java.io.ByteArrayOutputStream()
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            val count = it.read(buffer)
+                            if (count < 0) break
+                            require(out.size() <= maxBytes - count)
+                            out.write(buffer, 0, count)
+                        }
+                        out.toString(Charsets.UTF_8.name())
+                    }
                     importedRoadIslands = 0; importedExtras = 0
                     val places = AppGraph.store.import(text)
                     val root = runCatching { org.json.JSONObject(text.trim()) }.getOrNull()
@@ -47,11 +59,14 @@ fun importBackup(host: MainActivity) {
                     runCatching { root?.optJSONObject("islandChanges")?.let { extra += mv.haluvi.navigation.data.IslandOverrides.importJson(it, AppGraph.islands.allIslands + AppGraph.shapes.extras) } }
                     runCatching { root?.optJSONArray("areas")?.let { extra += mv.haluvi.navigation.nav.Areas.importJson(it) } }
                     runCatching { root?.optJSONObject("borders")?.let { extra += mv.haluvi.navigation.nav.JoinedIslands.importJson(it) } }
-                    // Downloaded roads per island: added only where the island has none yet (nothing is replaced).
+                    // Restore missing source roads while preserving installed verified maps and manual road names.
                     runCatching {
                         root?.optJSONObject("osmRoads")?.let { o ->
                             val done = HashMap<String, Int>()
-                            o.keys().forEach { k -> val arr = o.getJSONArray(k); if (AppGraph.store.importRoadsJson(k, arr)) done[k] = arr.length() }
+                            o.keys().forEach { k ->
+                                val arr = o.optJSONArray(k) ?: return@forEach
+                                if (AppGraph.store.importRoadsJson(k, arr)) done[k] = AppGraph.store.roadsJson(k)?.length() ?: 0
+                            }
                             if (done.isNotEmpty()) { mv.haluvi.navigation.nav.OfflineMaps.markImported(done.keys, done); mv.haluvi.navigation.nav.RoadDetector.version++ }
                             importedRoadIslands = done.size
                         }
@@ -108,6 +123,7 @@ fun exportBackup(host: MainActivity, share: List<Island>? = null, label: String 
                         org.json.JSONObject().put("app", "Haluvi Navigation").put("version", 2).put("locations", arr).put("roadNames", names)
                     }
                     root.put("kind", if (full) "full" else "share")
+                    root.put("roadFormatVersion", 2)
                     // Downloaded (OpenStreetMap) roads per island.
                     val roads = org.json.JSONObject()
                     var roadIslands = 0
