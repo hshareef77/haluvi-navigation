@@ -128,7 +128,7 @@ internal class LiveBoatsScreen : Screen() {
         titleView = ui.title("Live boats")
         ui.info("FollowMe live data needs an authorized API key. Ferry routes and schedules are available separately.")
         ui.button("Open FollowMe public tracking") {
-            runCatching { host.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://followme.mv/"))) }
+            runCatching { host.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://m.followme.mv/public/"))) }
                 .onFailure { host.speak("No browser is available.") }
         }
         ui.button("Back") { host.back() }
