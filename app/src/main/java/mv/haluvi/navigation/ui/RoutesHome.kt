@@ -14,7 +14,7 @@ import mv.haluvi.navigation.transport.BusRouteText
  * Routes: the route type at the top (Bus, Ferry, My routes), a filter below it (area, atoll, Near me), then all
  * routes of that type and filter. Tools (which bus goes there, record, settings) at the bottom.
  */
-class RoutesScreen : Screen() {
+class RoutesScreen(private var initialType: String? = null, private var allRoutes: Boolean = false) : Screen() {
     private val liveCounts = RouteBusCounts(this)
     private val nearButtons = ArrayList<Button>()
     private var nearTick = 0
@@ -59,10 +59,18 @@ class RoutesScreen : Screen() {
         PlacePick.handler = null
         liveCounts.clear()
         nearButtons.clear()
+        initialType?.let { g.settings.routeType = it; initialType = null }
+        if (allRoutes) { filter = "all"; allRoutes = false }
         wasRiding = g.routeTrip.active
         if (filters().none { it.first == filter }) filter = "all"
         g.routeTrip.route?.let { r -> ui.button("Riding: ${r.name}. Open", color = UiColors.BUTTON_ON) { host.show { RouteTripScreen() } } }
         if (g.routeRecorder.active) ui.button("Recording: ${g.routeRecorder.name}. Open", color = UiColors.BUTTON_ON) { host.show { RecordRouteScreen() } }
+        ui.button("Bus and ferry options") {
+            host.show { ChoiceScreen("Bus and ferry", null, listOf(
+                "Bus" to { host.show { TransportScreen(boat = false) } },
+                "Ferry" to { host.show { TransportScreen(boat = true) } }
+            )) }
+        }
 
         ui.button("Route type: ${typeName(type)}", color = UiColors.BUTTON_ON) {
             val next = TYPES[(TYPES.indexOf(type) + 1) % TYPES.size]

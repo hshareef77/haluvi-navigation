@@ -1,19 +1,27 @@
 package mv.haluvi.navigation.ui
 
 import android.view.View
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import mv.haluvi.navigation.AppGraph
 import mv.haluvi.navigation.core.Geo
+import mv.haluvi.navigation.core.LatLon
 import mv.haluvi.navigation.data.BusRoute
+import mv.haluvi.navigation.data.BusRouteTopology
 import mv.haluvi.navigation.data.BusStop
 import mv.haluvi.navigation.data.Island
 import mv.haluvi.navigation.data.RouteStop
 import mv.haluvi.navigation.data.SavedLocation
 import mv.haluvi.navigation.data.TripRoute
 import mv.haluvi.navigation.nav.BuiltinMaps
+import mv.haluvi.navigation.nav.OfflineRouter
 import mv.haluvi.navigation.nav.Phrases
 import mv.haluvi.navigation.transport.BusRouteText
 import java.util.Calendar
 import java.util.Locale
+import java.util.TimeZone
 
 const val RTL_CREDIT = "Bus and ferry data: RTL (Raajje Transport Link). Times can change."
 
@@ -47,10 +55,11 @@ private fun kindWord(r: BusRoute) = if (r.isBoat) "ferry" else "bus"
 /** The next times at a stop: "next at 14:15, 14:30 and 14:45", or "" when RTL gives no times. */
 fun nextTimes(s: BusStop, count: Int = 3): String {
     if (s.times.isEmpty()) return ""
-    val c = Calendar.getInstance()
+    val c = Calendar.getInstance(TimeZone.getTimeZone("Indian/Maldives"))
     val now = String.format(Locale.US, "%02d:%02d", c.get(Calendar.HOUR_OF_DAY), c.get(Calendar.MINUTE))
-    val next = s.times.filter { it >= now }.take(count)
-    return if (next.isEmpty()) "no more today, first at ${s.times.first()}"
+    val times = s.times.distinct().sorted()
+    val next = times.filter { it >= now }.take(count)
+    return if (next.isEmpty()) "no later published time today, first listed at ${times.first()}"
     else "next at " + if (next.size == 1) next[0] else next.dropLast(1).joinToString(", ") + " and " + next.last()
 }
 
@@ -63,80 +72,91 @@ fun goToBusStop(host: MainActivity, r: BusRoute, s: BusStop) {
     goToPlace(host, near ?: SavedLocation(SavedLocation.newId(), stopName(r, s), s.lat, s.lon, 0.0, categoryId = if (r.isBoat) "ferry" else "bus"))
 }
 
-/** The part of a route from stop [on] to stop [off], to travel with. Ferry stops are islands (with their outlines). */
-fun busTrip(r: BusRoute, on: Int, off: Int): TripRoute =
-    TripRoute("bus:${r.id}:$on", routeTitle(r), r.stops.subList(on, off + 1).map { s ->
-        if (r.isFerry) {
-            val isl = stopIsland(s)
-            if (isl != null) RouteStop(isl.name, isl.lat, isl.lon, RouteStop.KIND_ISLAND, isl.key)
-            else RouteStop(stopName(r, s), s.lat, s.lon, RouteStop.KIND_ISLAND, "")
-        } else RouteStop(s.name, s.lat, s.lon, RouteStop.KIND_PLACE)
-    }.toMutableList())
-
-/** Starts a ride from stop [on] to stop [off], announcing every stop. */
-fun startBusRide(host: MainActivity, r: BusRoute, on: Int, off: Int) {
+/** Start the selected ordered journey. Boarding always needs the rider's confirmation. */
+fun startBusRide(host: MainActivity, r: BusRoute, on: Int, off: Int, alreadyAboard: Boolean = false,
+                 destination: SavedLocation? = null) {
     if (!host.hasLocationPermission()) { host.requestPermissionsIfNeeded(); return }
-    if (off <= on) { host.speak("Choose a stop after the one where you get on."); return }
-    AppGraph.routeTrip.start(busTrip(r, on, off), off - on, announceAll = true)
-    host.show { RouteTripScreen() }
+    val journey = BusRouteTopology(r).journey(on, off)
+    if (journey == null) {
+        host.speak("This service does not go from that boarding stop to your destination.")
+        return
+    }
+    val stops = journey.occurrences.mapTo(ArrayList()) { occurrence ->
+        val s = occurrence.stop
+        if (r.isFerry) {
+            val island = stopIsland(s)
+            if (island != null) RouteStop(island.name, island.lat, island.lon, RouteStop.KIND_ISLAND, island.key)
+            else RouteStop(stopName(r, s), s.lat, s.lon, RouteStop.KIND_ISLAND)
+        } else RouteStop(s.name, s.lat, s.lon, RouteStop.KIND_PLACE)
+    }
+    val trip = TripRoute("bus:${r.id}:$on", routeTitle(r), stops)
+    confirmSwitchRide(host, trip.name) {
+        AppGraph.routeTrip.start(trip, journey.stopsAfterBoarding, announceAll = true, transport = journey,
+            alreadyAboard = alreadyAboard, destination = destination)
+        AppGraph.nav.stop(silent = true)
+        host.show { RouteTripScreen() }
+    }
 }
 
-/** Lets you choose where you get on yourself (the app's choice can be changed). */
-fun chooseGetOn(host: MainActivity, r: BusRoute, off: Int) {
-    fun timesOf(i: Int) = nextTimes(r.stops[i]).takeIf { it.isNotBlank() }?.let { ", $it" } ?: ""
-    host.show { ChoiceScreen("Where do you get on?", "${routeTitle(r)}. Your stop: ${stopName(r, r.stops[off])}.",
-        (0 until off).map { i -> stopLabel(r, i, r.stops[i]) + distText(r.stops[i].lat, r.stops[i].lon) + timesOf(i) to { startBusRide(host, r, i, off) } }) }
+fun chooseGetOn(host: MainActivity, r: BusRoute, off: Int, alreadyAboard: Boolean = false,
+                destination: SavedLocation? = null) {
+    val choices = BusRouteTopology(r).boardingFor(off)
+    if (choices.isEmpty()) { host.speak("There are no boarding stops on this service for that destination."); return }
+    val title = if (alreadyAboard) "Which stop did you last leave?" else "Where do you get on?"
+    host.show { ChoiceScreen(title, "${routeTitle(r)}. Your stop: ${stopName(r, r.stops[off])}.",
+        choices.map { occurrence ->
+            val (_, i, stop) = occurrence
+            val timing = if (alreadyAboard) "" else nextTimes(stop).takeIf(String::isNotBlank)?.let { ", scheduled $it" }.orEmpty()
+            stopLabel(r, i, stop) + distText(stop.lat, stop.lon) + timing to
+                { startBusRide(host, r, i, off, alreadyAboard, destination) }
+        }) }
 }
 
-/**
- * The app chooses where you get on: you only choose where you get off ([off] is already known when coming from a
- * place). Getting on: the nearest stop to you before your stop; when two are close (a stop and the one across the
- * road), the one nearer your stop in the route's order. Already riding: the next stop ahead.
- */
-fun rideBus(host: MainActivity, r: BusRoute, off: Int? = null) {
+private fun chooseGetOff(host: MainActivity, r: BusRoute, on: Int) {
+    val topology = BusRouteTopology(r)
+    host.show { ChoiceScreen("Where do you get off?", "Getting on at ${stopName(r, r.stops[on])}.",
+        topology.destinationsFrom(on).map { occurrence ->
+            val i = occurrence.index
+            val count = topology.journey(on, i)!!.stopsAfterBoarding
+            "${stopLabel(r, i, occurrence.stop)}, $count ${if (count == 1) "stop" else "stops"}" to
+                { startBusRide(host, r, on, i) }
+        }) }
+}
+
+/** Destination first, with an explicit already-aboard path and a changeable boarding stop. */
+fun rideBus(host: MainActivity, r: BusRoute, off: Int? = null, destination: SavedLocation? = null) {
+    val topology = BusRouteTopology(r)
     if (off == null) {
-        if (r.stops.size < 2) { host.speak("This route has too few stops."); return }
-        host.show { ChoiceScreen("Where do you get off?", routeTitle(r) + ".", (1 until r.stops.size).map { i ->
-            stopLabel(r, i, r.stops[i]) + distText(r.stops[i].lat, r.stops[i].lon) to { host.back(); rideBus(host, r, i) }
+        val destinations = topology.stops.filter { topology.boardingFor(it.index).isNotEmpty() }
+        if (destinations.isEmpty()) { host.speak("This route has too few stops."); return }
+        host.show { ChoiceScreen("Where do you get off?", routeTitle(r) + ".", destinations.map {
+            stopLabel(r, it.index, it.stop) + distText(it.stop.lat, it.stop.lon) to
+                { host.back(); rideBus(host, r, it.index, destination) }
         }) }
         return
     }
-    if (off < 1) { host.speak("No stops before your stop on this route."); return }
+    val already = (if (r.isBoat) "I'm already on the ferry" else "I'm already on the bus") to
+        { chooseGetOn(host, r, off, alreadyAboard = true, destination = destination) }
+    val manual = "Choose where I get on" to { chooseGetOn(host, r, off, destination = destination) }
     val f = AppGraph.location.freshFix(20_000)
-    if (f == null) { host.speak("Waiting for GPS. Choose where you get on."); chooseGetOn(host, r, off); return }
-    val boat = r.isBoat
-    // Already on the bus or boat: the ride starts with the next stop ahead (worked out while riding).
-    if ((f.speedMps ?: 0.0) >= (if (boat) 3.0 else 4.0)) {
-        startBusRide(host, r, 0, off)
+    val candidates = topology.boardingFor(off)
+    if (candidates.isEmpty()) { host.speak("There are no boarding stops on this service for that destination."); return }
+    if (f == null) {
+        host.show { ChoiceScreen(routeTitle(r), "Waiting for GPS.", listOf(manual, already)) }
         return
     }
-    val d = (0 until off).map { Geo.distance(f.lat, f.lon, r.stops[it].lat, r.stops[it].lon) }
-    val nearest = d.minOrNull() ?: return
-    // Close stops (for example both sides of the road): the one later in the route, nearer your stop.
-    val on = (0 until off).filter { d[it] <= nearest + (if (boat) 300.0 else 40.0) }.maxOrNull() ?: d.indexOf(nearest)
-    val s = r.stops[on]
-    val stops = off - on
-    val times = nextTimes(s).takeIf { it.isNotBlank() }?.let { " Next ${if (boat) "boat" else "bus"} ${it.removePrefix("next ")}." } ?: ""
-    val line = "Get on at ${stopName(r, s)}${distText(s.lat, s.lon)}.$times Your stop ${stopName(r, r.stops[off])} is " +
-        (if (stops == 1) "the next stop." else "$stops stops later.")
-    val close = d[on] <= (if (boat) 1500.0 else 60.0)
-    if (close) {
-        startBusRide(host, r, on, off)
-        AppGraph.speaker.speak(line, flush = false)
-        return
-    }
-    if (d[on] > 5000) {
-        // The route is somewhere else (for example Greater Malé while you are on another island).
-        host.show { ChoiceScreen("This route is far from you", "${routeTitle(r)} is in ${prettyArea(r.area)}. Its nearest stop before yours, ${stopName(r, s)}, is ${Phrases.distance(d[on])} away.", listOf(
-            "Ride from ${stopName(r, s)} when I am there" to { startBusRide(host, r, on, off) },
-            "Change where I get on" to { chooseGetOn(host, r, off) }
-        )) }
-        return
-    }
-    host.show { ChoiceScreen(line, "The stop is ${Phrases.distance(d[on])} away.", listOf(
-        "Walk to the stop first" to { goToBusStop(host, r, s) },
-        "Ride now from ${stopName(r, s)}" to { startBusRide(host, r, on, off) },
-        "Change where I get on" to { chooseGetOn(host, r, off) }
+    val near = candidates.map { it to Geo.distance(f.lat, f.lon, it.stop.lat, it.stop.lon) }
+    val best = near.minOf { it.second }
+    val (occurrence, distance) = near.filter { it.second <= best + if (r.isBoat) 300.0 else 40.0 }
+        .minWith(compareBy({ topology.journey(it.first.index, off)!!.stopsAfterBoarding }, { it.second }, { it.first.index }))
+    val count = topology.journey(occurrence.index, off)!!.stopsAfterBoarding
+    val stop = occurrence.stop
+    val timing = nextTimes(stop).takeIf(String::isNotBlank)?.let { " Scheduled $it." }.orEmpty()
+    val line = "Board at ${stopName(r, stop)}, ${Phrases.distance(distance)} away (straight line).$timing " +
+        "Your stop: ${stopName(r, r.stops[off])}, $count ${if (count == 1) "stop" else "stops"} later."
+    host.show { ChoiceScreen(routeTitle(r), line, listOf(
+        "Use this boarding stop" to { startBusRide(host, r, occurrence.index, off, destination = destination) },
+        manual, already
     )) }
 }
 
@@ -170,18 +190,13 @@ class BusRouteScreen(private val id: String, private val nearIndex: Int? = null)
             liveCounts.bind(live, r, "Live buses. ")
         }
         val near = nearIndex?.takeIf { it in r.stops.indices }
+        val boarding = near?.takeIf { BusRouteTopology(r).destinationsFrom(it).isNotEmpty() }
         val active = g.routeTrip.busRouteId == r.id
         wasActive = active
         if (active) ui.button("Stop ride", color = UiColors.BUTTON_STOP) { g.routeTrip.stop(); rebuild() }
-        else if (r.stops.size >= 2) ui.button("Start" + (near?.takeIf { it < r.stops.size - 1 }?.let { ", getting on at ${stopName(r, r.stops[it])}" } ?: ""), color = UiColors.BUTTON_ON) {
+        else if (r.stops.size >= 2) ui.button("Start" + (boarding?.let { ", getting on at ${stopName(r, r.stops[it])}" } ?: ""), color = UiColors.BUTTON_ON) {
             if (!host.hasLocationPermission()) { host.requestPermissionsIfNeeded(); return@button }
-            confirmSwitchRide(host, routeTitle(r)) {
-                if (near != null && near < r.stops.size - 1) host.show {
-                    ChoiceScreen("Where do you get off?", "Getting on at ${stopName(r, r.stops[near])}.", (near + 1 until r.stops.size).map { i ->
-                        "${stopLabel(r, i, r.stops[i])}, ${i - near} stops" to { startBusRide(host, r, near, i) }
-                    })
-                } else rideBus(host, r)
-            }
+            if (boarding != null) chooseGetOff(host, r, boarding) else rideBus(host, r)
         }
         if (near != null) ui.button("Go to the stop: ${stopName(r, r.stops[near])}" + distText(r.stops[near].lat, r.stops[near].lon)) { goToBusStop(host, r, r.stops[near]) }
         ui.button("Stops (${r.stops.size})") { host.show { BusStopsScreen(id) } }
@@ -277,13 +292,7 @@ class BusStopScreen(private val routeId: String, private val index: Int) : Scree
             (s.dv.takeIf { it.isNotBlank() }?.let { " Dhivehi name: $it." } ?: ""))
         fun done(msg: String) { g.busRoutes.changed(r); host.speak(msg); host.back() }
         ui.button("Go to this stop", color = UiColors.BUTTON_ON) { goToBusStop(host, r, s) }
-        if (index < r.stops.size - 1) ui.button("Ride from here") {
-            host.show {
-                ChoiceScreen("Where do you get off?", null, (index + 1 until r.stops.size).map { i ->
-                    "${stopLabel(r, i, r.stops[i])}, ${i - index} stops" to { startBusRide(host, r, index, i) }
-                })
-            }
-        }
+        if (BusRouteTopology(r).destinationsFrom(index).isNotEmpty()) ui.button("Ride from here") { chooseGetOff(host, r, index) }
         if (s.times.isNotEmpty()) ui.button("All times at this stop: ${s.times.size}") {
             host.show { TextScreen("Times at ${stopName(r, s)}", listOf(s.times.joinToString(", "), RTL_CREDIT)) }
         }
@@ -311,54 +320,124 @@ class BusStopScreen(private val routeId: String, private val index: Int) : Scree
  * near you.
  */
 class BusesToPlaceScreen(private val name: String, private val lat: Double, private val lon: Double,
-                         private val islandKey: String? = null) : Screen() {
-    private data class Option(val r: BusRoute, val on: Int?, val onD: Double, val off: Int, val offD: Double)
+                         private val islandKey: String? = null, private val transportKind: String? = null,
+                         private val destination: SavedLocation? = null, private val origin: LatLon? = null) : Screen() {
+    private data class Option(val route: BusRoute, val on: Int?, val onD: Double, val off: Int, val offD: Double,
+                              val stops: Int = 0, val startWalk: Double? = null, val endWalk: Double? = null) {
+        val totalWalk get() = startWalk?.let { a -> endWalk?.let { b -> a + b } }
+    }
+    private var loadedAt: LatLon? = null
+    private var loading: Job? = null
+    private var options: List<Option>? = null
 
     override fun create(): View {
-        val g = AppGraph
         val (scroll, ui) = UiBuilder.scrolling(host)
-        titleView = ui.title((if (islandKey != null) "Ferries to " else "Buses and ferries to ") + name)
-        val f = g.location.fix
-        val options = ArrayList<Option>()
-        for (r in g.busRoutes.all()) {
-            if (islandKey != null && !r.isFerry) continue
-            val offs = if (islandKey != null) r.stops.indices.filter { stopIsland(r.stops[it])?.key == islandKey }.map { mv.haluvi.navigation.data.BusStopHit(r, it, 0.0) }
-                else g.busRoutes.stopsNear(r, lat, lon, if (r.isBoat) 2500.0 else 500.0)
-            if (offs.isEmpty()) continue
-            val ons = f?.let { g.busRoutes.stopsNear(r, it.lat, it.lon, if (r.isBoat) 3000.0 else 800.0) }.orEmpty()
-            var best: Option? = null
-            for (a in ons) for (b in offs) {
-                if (b.index <= a.index) continue
-                val o = Option(r, a.index, a.distance, b.index, b.distance)
-                if (best == null || o.onD + o.offD < best.onD + best.offD) best = o
-            }
-            options.add(best ?: Option(r, null, 0.0, offs[0].index, offs[0].distance))
+        val transport = when {
+            islandKey != null || transportKind == BusRoute.KIND_FERRY -> "Ferries"
+            transportKind == BusRoute.KIND_BUS -> "Buses"
+            else -> "Buses and ferries"
         }
-        options.sortWith(compareBy({ it.on == null }, { it.onD + it.offD }))
-        if (options.isEmpty()) ui.info(if (islandKey != null) "No RTL ferry route stops at $name." else "No bus or ferry stops near $name.")
-        if (f == null) ui.info("Waiting for GPS, to find the stop near you.")
-        options.forEach { o ->
-            val r = o.r
-            val offStop = r.stops[o.off]
-            val label = if (o.on != null) {
-                val onStop = r.stops[o.on]
-                val t = nextTimes(onStop, 2).takeIf { it.isNotBlank() }?.let { ", $it" } ?: ""
-                "${routeTitle(r)}: get on at ${stopName(r, onStop)}, ${Phrases.distance(o.onD)} from you$t. " +
-                    "Get off at ${stopName(r, offStop)}, ${o.off - o.on} stops later" + (if (o.offD > 0) ", ${Phrases.distance(o.offD)} from $name." else ".")
-            } else "${routeTitle(r)}: stops at ${stopName(r, offStop)}" + (if (o.offD > 0) ", ${Phrases.distance(o.offD)} from $name" else "") + ". Not from near you, going this way."
-            ui.button(label) {
-                if (o.on != null) host.show {
-                    ChoiceScreen(routeTitle(r), null, listOf(
-                        "Ride now, from ${stopName(r, r.stops[o.on])}" to { startBusRide(host, r, o.on, o.off) },
-                        "First walk to ${stopName(r, r.stops[o.on])}" to { goToBusStop(host, r, r.stops[o.on]) },
-                        "Choose another stop to get on" to { chooseGetOn(host, r, o.off) },
-                        "Route details" to { host.show { BusRouteScreen(r.id) } }
-                    ))
-                } else rideBus(host, r, o.off)
+        titleView = ui.title("$transport to $name")
+        val found = options
+        when {
+            found == null -> ui.info("Finding direct services…")
+            found.isEmpty() -> ui.info("No matching service stops near $name.")
+            else -> {
+                if (loadedAt == null) ui.info("Choose a boarding stop or wait for GPS.")
+                val leastWalking = found.firstOrNull { it.totalWalk != null }?.takeIf { found.count { it.totalWalk != null } > 1 }
+                found.forEach { option -> addOption(ui, option, option === leastWalking) }
             }
         }
+        scroll.post { if (host.currentScreen() === this) loadIfNeeded() }
         ui.info(RTL_CREDIT)
         ui.button("Back") { host.back() }
         return scroll
     }
+
+    private fun loadIfNeeded() {
+        val from = origin ?: AppGraph.location.freshFix()?.let { LatLon(it.lat, it.lon) }
+        if (loading?.isActive == true || (options != null && (loadedAt != null || from == null))) return
+        loading = host.scope.launch {
+            options = withContext(Dispatchers.IO) { findOptions(from) }
+            loadedAt = from
+            if (host.currentScreen() === this@BusesToPlaceScreen) rebuild()
+        }
+    }
+
+    private fun findOptions(from: LatLon?): List<Option> {
+        val g = AppGraph
+        val plans = ArrayList<Option>()
+        for (route in g.busRoutes.all()) {
+            if (islandKey != null && !route.isFerry) continue
+            if (transportKind == BusRoute.KIND_BUS && route.isBoat || transportKind == BusRoute.KIND_FERRY && !route.isBoat) continue
+            val topology = BusRouteTopology(route)
+            val nearbyDestinations = if (islandKey != null) {
+                topology.stops.filter { stopIsland(it.stop)?.key == islandKey }.map {
+                    mv.haluvi.navigation.data.BusStopHit(route, it.index, 0.0)
+                }
+            } else g.busRoutes.stopsNear(route, lat, lon, if (route.isBoat) 2500.0 else 500.0)
+            val destinations = nearbyDestinations.filter { topology.boardingFor(it.index).isNotEmpty() }
+            if (destinations.isEmpty()) continue
+            val boarding = from?.let { g.busRoutes.stopsNear(route, it.lat, it.lon, if (route.isBoat) 3000.0 else 800.0) }.orEmpty()
+            val choices = boarding.flatMap { a ->
+                destinations.mapNotNull { b ->
+                    topology.journey(a.index, b.index)?.let {
+                        Option(route, a.index, a.distance, b.index, b.distance, it.stopsAfterBoarding)
+                    }
+                }
+            }.sortedWith(compareBy({ it.onD + it.offD }, { it.stops }))
+            if (choices.isEmpty()) plans.add(Option(route, null, 0.0, destinations.first().index, destinations.first().distance))
+            else plans.addAll(choices.take(4))
+        }
+
+        val roadPlans = plans.filter { it.on != null && !it.route.isBoat }
+        fun points(plans: List<Option>, index: (Option) -> Int) = plans.mapTo(LinkedHashSet()) { o ->
+            o.route.stops[index(o)].let { LatLon(it.lat, it.lon) }
+        }.take(24)
+        fun walks(anchor: LatLon?, locations: List<LatLon>, reverse: Boolean): Map<LatLon, Double?> =
+            if (anchor == null || locations.isEmpty()) emptyMap()
+            else locations.zip(OfflineRouter.walkingDistances(anchor, locations, towardsOrigin = reverse)).toMap()
+        val boardingWalks = walks(from, points(roadPlans) { it.on!! }, false)
+        val alightingWalks = walks(LatLon(lat, lon), points(roadPlans) { it.off }, true)
+        val choices = plans.map { p ->
+            if (p.on == null || p.route.isBoat) p else {
+                val on = p.route.stops[p.on]
+                val off = p.route.stops[p.off]
+                p.copy(startWalk = boardingWalks[LatLon(on.lat, on.lon)], endWalk = alightingWalks[LatLon(off.lat, off.lon)])
+            }
+        }
+        val priority = compareBy<Option>({ it.on == null }, { it.totalWalk == null }, { it.totalWalk ?: it.onD + it.offD },
+            { it.stops }, { it.route.id })
+        return choices.sortedWith(priority).distinctBy { it.route.id }
+    }
+
+    private fun addOption(ui: UiBuilder, option: Option, leastWalking: Boolean) {
+        val route = option.route
+        val offStop = route.stops[option.off]
+        val on = option.on
+        val prefix = if (leastWalking) "Least walking. " else ""
+        val label = if (on != null) {
+            val onStop = route.stops[on]
+            val t = nextTimes(onStop, 2).takeIf(String::isNotBlank)?.let { ". Scheduled $it" }.orEmpty()
+            fun leg(distance: Double, walking: Double?) = walking?.let { "${Phrases.distance(it)} walking" }
+                ?: "${Phrases.distance(distance)} straight line"
+            "$prefix${routeTitle(route)}. Direct. Board at ${stopName(route, onStop)}, ${leg(option.onD, option.startWalk)}$t. " +
+                "Get off at ${stopName(route, offStop)}, ${option.stops} ${if (option.stops == 1) "stop" else "stops"} later" +
+                if (option.offD > 0) ", ${leg(option.offD, option.endWalk)} from $name." else "."
+        } else "${routeTitle(route)}. Stops at ${stopName(route, offStop)}. Choose a boarding stop."
+        ui.button(label) {
+            if (on != null) host.show {
+                ChoiceScreen(routeTitle(route), null, listOf(
+                    "Board at ${stopName(route, route.stops[on])}" to { startBusRide(host, route, on, option.off, destination = destination) },
+                    (if (route.isBoat) "I'm already on the ferry" else "I'm already on the bus") to
+                        { chooseGetOn(host, route, option.off, alreadyAboard = true, destination = destination) },
+                    "Choose another stop to get on" to { chooseGetOn(host, route, option.off, destination = destination) },
+                    "Route details" to { host.show { BusRouteScreen(route.id) } }
+                ))
+            } else rideBus(host, route, option.off, destination)
+        }
+    }
+
+    override fun onSecond() { loadIfNeeded() }
+    override fun onDispose() { loading?.cancel(); loading = null }
 }

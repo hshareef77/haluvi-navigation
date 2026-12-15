@@ -49,11 +49,13 @@ class LiveBusDataTest {
           {"routeCode":"133","vehicleCode":"C3","stopCode":"304","stopName":"Tow Yard","eta":"Unavailable"}]}""", "133")
         assertEquals(listOf(arrival()), arrivals)
     }
-    @Test fun nextStopBelongsToTheSelectedBus() {
-        val s = snapshot(arrivals = listOf(arrival(8), arrival(0, "OTHER"), arrival(3, stop = "105")))
-        assertEquals("105", BusArrivalText.next(s, "C1")?.stopCode)
-        assertEquals(8, BusArrivalText.atStop(s, "C1", "304")?.minutes)
-        assertNull(BusArrivalText.atStop(s, "C1", "MISSING"))
+
+    @Test fun preservesOutboundRowsWithoutConfusingDirection() {
+        val arrivals = LiveBusParser.arrivals("""{"inboundStopsETAList":null,"outboundStopsETAList":[
+          {"routeCode":"133","vehicleCode":"C1","stopCode":"304","stopName":"Tow Yard","stopOrder":55,"eta":"2 Minutes","direction":"O"},
+          {"routeCode":"133","vehicleCode":"C1","stopCode":"304","stopName":"Tow Yard","stopOrder":22,"eta":"1 Minute","direction":"I"}]}""", "133")
+        assertEquals("O", arrivals.single().direction)
+        assertEquals(55, arrivals.single().stopOrder)
     }
     @Test fun unchangedOrOldCoordinatesNeverConfirmMovement() {
         val motion = BusMotion()
@@ -77,26 +79,10 @@ class LiveBusDataTest {
         motion.update(snapshot(16000, listOf(bus.copy(lat = 6.2))))
         assertFalse(motion.moving("C1"))
     }
-    @Test fun alertsOnlyForChosenStopAndReportedBusWithoutRepeating() {
-        val alerts = BusApproachAlerts()
-        assertNull(alerts.next(snapshot(arrivals = listOf(arrival(code = "ABSENT"))), "304", "Tow Yard"))
-        assertNull(alerts.next(snapshot(arrivals = listOf(arrival())), "OTHER", "Other stop"))
-        val s = snapshot(arrivals = listOf(arrival()))
-        assertEquals("Bus C1. About 2 minutes at Tow Yard.", alerts.next(s, "304", "Tow Yard"))
-        assertNull(alerts.next(s, "304", "Tow Yard"))
-        assertNull(alerts.next(snapshot(arrivals = listOf(arrival(6))), "304", "Tow Yard"))
-        assertNotNull(alerts.next(s, "304", "Tow Yard"))
-    }
     @Test fun labelsDoNotConfuseArrivalWithScheduleTime() {
         assertEquals("Arriving", BusArrivalText.time(0))
         assertEquals("About 1 minute", BusArrivalText.time(1))
         assertEquals("About 3 minutes", BusArrivalText.time(3))
-    }
-    @Test fun nextStopEstimateNeedsNoSelectedStop() {
-        val s = snapshot(arrivals = listOf(arrival(4)))
-        assertEquals("Next stop: Tow Yard, about 4 minutes.", BusArrivalText.nextSummary(s, "C1"))
-        assertEquals("Next stop: Tow Yard, arriving.", BusArrivalText.nextSummary(snapshot(arrivals = listOf(arrival(0))), "C1"))
-        assertNull(BusArrivalText.nextSummary(s, "OTHER"))
     }
     @Test fun positionsAreAvailableBeforeAnyEstimateResponse() {
         val state = LiveBusState()
@@ -109,14 +95,14 @@ class LiveBusDataTest {
         val updated = state.snapshot(11000)!!
         assertEquals(1000L, updated.receivedAt)
         assertEquals(11000L, updated.arrivalsReceivedAt)
-        assertEquals(2, BusArrivalText.next(updated, "C1")?.minutes)
+        assertEquals(2, updated.arrivals.single().minutes)
     }
     @Test fun estimatesCanArriveBeforePositionsWithoutLosingThem() {
         val state = LiveBusState()
         state.acceptArrivals(listOf(arrival()), 1000)
         assertNull(state.snapshot(1000))
         state.acceptPositions(listOf(bus), 2000)
-        assertEquals(2, BusArrivalText.next(state.snapshot(2000)!!, "C1")?.minutes)
+        assertEquals(2, state.snapshot(2000)!!.arrivals.single().minutes)
     }
     @Test fun positionResponseDoesNotRenewExpiredArrivalEstimates() {
         val state = LiveBusState()
@@ -222,10 +208,5 @@ class LiveBusDataTest {
         assertNull(BusPlaceText.nearby("Carnival", Double.NaN))
     }
 
-    @Test fun tiedNextStopEstimatesUseRtlsStopOrderNotNearestMapPlace() {
-        val later = arrival(1, stop = "later").copy(stopOrder = 100)
-        val next = arrival(1, stop = "next").copy(stopOrder = 65)
-        assertEquals("next", BusArrivalText.next(snapshot(arrivals = listOf(later, next)), "C1")?.stopCode)
-    }
 
 }

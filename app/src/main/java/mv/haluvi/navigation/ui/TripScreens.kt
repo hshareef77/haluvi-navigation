@@ -3,19 +3,26 @@ package mv.haluvi.navigation.ui
 import android.view.View
 import android.widget.TextView
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import mv.haluvi.navigation.AppGraph
+import mv.haluvi.navigation.core.LatLon
+import mv.haluvi.navigation.data.BusRoute
 import mv.haluvi.navigation.data.Island
 import mv.haluvi.navigation.data.SavedLocation
 import mv.haluvi.navigation.data.TravelMode
 import mv.haluvi.navigation.nav.Destination
 import mv.haluvi.navigation.nav.IslandShapeDownloader
 import mv.haluvi.navigation.nav.NavKind
+import mv.haluvi.navigation.nav.OfflineRouter
 
 /** The destinations chosen on the Places and Islands screens (kept while the app runs). */
 object Selection {
     var placeTo: SavedLocation? = null
     var islandTo: Island? = null
+    var placeByBus = false
+    var islandByFerry = false
     /** Shown at the top of the trip screen after a trip: "Arrived at Canopus, on your right." */
     var message = ""
     /** While going back to the start: the real destinations to show again afterwards (not "your starting point"). */
@@ -87,17 +94,29 @@ class PlacesScreen : Screen() {
             Selection.placeTo = fromPlace; s.placeFromId = newFrom.id
             host.say("From ${newFrom.name}, to ${fromPlace.name}"); rebuild()
         }
-        ui.button("Travel: ${s.travelMode.label}") {
-            s.travelMode = if (s.travelMode == TravelMode.WALKING) TravelMode.DRIVING else TravelMode.WALKING
-            g.nav.refreshRoute()
-            host.say("Travel: ${s.travelMode.label}")
-            rebuild()
+        val modeLabel = if (Selection.placeByBus) "Driving, bus" else s.travelMode.label
+        ui.button("Travel: $modeLabel") {
+            fun choose(mode: TravelMode, bus: Boolean) {
+                Selection.placeByBus = bus
+                if (!bus) { s.travelMode = mode; g.nav.refreshRoute() }
+                host.backTo(this@PlacesScreen)
+            }
+            host.show { ChoiceScreen("Travel", null, listOf(
+                "Walking" to { choose(TravelMode.WALKING, false) },
+                "Driving" to {
+                    host.show { ChoiceScreen("Driving", null, listOf(
+                        "Private vehicle" to { choose(TravelMode.DRIVING, false) },
+                        "Bus" to { choose(TravelMode.DRIVING, true) }
+                    )) }
+                }
+            )) }
         }
         ui.button("Start", color = UiColors.BUTTON_ON) {
             val dest = Selection.placeTo
             when {
                 !host.hasLocationPermission() -> host.requestPermissionsIfNeeded()
                 dest == null -> { host.speak("Please choose where to go."); toButton?.performClick() }
+                Selection.placeByBus -> findBus(host, dest, fromPlace?.let { LatLon(it.lat, it.lon) })
                 else -> { Selection.message = ""; Selection.goingBack = false; g.nav.start(Destination.of(dest)); host.showNavigation() }
             }
         }
@@ -170,17 +189,59 @@ class IslandsScreen : Screen() {
         toButton = ui.button(toLabel()) {
             host.show { AtollPickerScreen { isl -> Selection.islandTo = isl; host.say("To: ${isl.name}"); host.backTo(this@IslandsScreen) } }
         }
-        ui.button(if (s.islandTravelAir) "Travel: by air, plane or seaplane" else "Travel: by sea, ferry or boat") {
-            s.islandTravelAir = !s.islandTravelAir
-            host.say(if (s.islandTravelAir) "By air" else "By sea")
-            rebuild()
+        val travel = if (s.islandTravelAir) "Air travel" else if (Selection.islandByFerry) "Sea travel, RTL ferry" else "Sea travel, private boat"
+        ui.button("Travel: $travel") {
+            fun choose(air: Boolean, ferry: Boolean) {
+                s.islandTravelAir = air
+                Selection.islandByFerry = ferry
+                host.backTo(this@IslandsScreen)
+            }
+            host.show { ChoiceScreen("Travel", null, listOf(
+                "Sea travel" to {
+                    host.show { ChoiceScreen("Sea travel", null, listOf(
+                        "Private boat" to { choose(false, false) },
+                        "RTL ferry" to { choose(false, true) }
+                    )) }
+                },
+                "Air travel" to { choose(true, false) }
+            )) }
         }
         ui.button("Start", color = UiColors.BUTTON_ON) {
             val dest = Selection.islandTo
             when {
                 !host.hasLocationPermission() -> host.requestPermissionsIfNeeded()
                 dest == null -> host.speak("Please choose the destination island.")
+                Selection.islandByFerry && !s.islandTravelAir -> host.show {
+                    BusesToPlaceScreen(dest.name, dest.lat, dest.lon, dest.key, BusRoute.KIND_FERRY,
+                        origin = fromIsland()?.let { LatLon(it.lat, it.lon) })
+                }
                 else -> { Selection.message = ""; Selection.goingBack = false; g.nav.start(Destination.of(dest)); host.showNavigation() }
+            }
+        }
+        Selection.islandTo?.let { island ->
+            ui.button("Check walking and driving routes") {
+                val f = g.location.freshFix()
+                val from = fromIsland()?.let { LatLon(it.lat, it.lon) } ?: f?.let { LatLon(it.lat, it.lon) }
+                if (from == null) { host.speak("Waiting for GPS."); return@button }
+                val here = this
+                host.scope.launch {
+                    val modes = withContext(Dispatchers.IO) {
+                        val to = LatLon(island.lat, island.lon)
+                        TravelMode.entries.filter { OfflineRouter.route(from, to, it) != null }
+                    }
+                    if (host.currentScreen() !== here) return@launch
+                    if (modes.isEmpty()) { host.speak("No connected road route is available."); return@launch }
+                    host.show { ChoiceScreen("Road travel to ${island.name}", null, modes.map { mode ->
+                        mode.label to {
+                            if (!host.hasLocationPermission()) host.requestPermissionsIfNeeded() else {
+                                val place = SavedLocation(SavedLocation.newId(), island.name, island.lat, island.lon, 0.0)
+                                Selection.placeTo = place
+                                g.nav.start(Destination.of(place), mode)
+                                host.showNavigation()
+                            }
+                        }
+                    }) }
+                }
             }
         }
         islandAlertsToggle(this, ui)

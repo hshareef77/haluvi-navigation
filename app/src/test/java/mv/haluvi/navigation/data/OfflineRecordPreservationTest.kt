@@ -5,10 +5,35 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.json.JSONObject
 import org.json.JSONArray
+import java.io.File
 import mv.haluvi.navigation.nav.isPedestrianAccessAllowed
 import mv.haluvi.navigation.net.OpenStreetMap
 
 class OfflineRecordPreservationTest {
+    @Test fun officialLaamuNameCorrectionKeepsTheStoredIslandKey() {
+        val key = "osm:Kaadedhdhoo@1.859,73.522"
+        val other = "osm:Kaadedhdhoo@0.490,72.994"
+        val asset = JSONObject(File("src/main/assets/island_outlines_builtin.json").readText())
+        val rows = asset.getJSONArray("extras")
+        val names = (0 until rows.length()).map { rows.getJSONObject(it) }.associate { it.getString("key") to it.getString("name") }
+        assertEquals("Kadhdhoo", names[key])
+        assertEquals("Kadhdhoo", correctedExtraIslandName(key, "Kaadedhdhoo"))
+        assertEquals("Kaadedhdhoo", names[other])
+        assertEquals("Kaadedhdhoo", correctedExtraIslandName(other, "Kaadedhdhoo"))
+        assertEquals("My airport island", correctedExtraIslandName(key, "My airport island"))
+    }
+
+    @Test fun restoringRoadsPreservesVerifiedTopologyAndKeepsCoincidentDistinctWays() {
+        val current = DownloadedRoad("Bridge", listOf(doubleArrayOf(4.17, 73.5), doubleArrayOf(4.171, 73.501)),
+            "primary", osmWayId = 901, nodeIds = listOf(12, 13), nodeIdsVerified = true, tags = mapOf("layer" to "1"))
+        val outdated = current.copy(name = "Older name", nodeIds = emptyList(), nodeIdsVerified = false)
+        val coincident = current.copy(name = "Other way", osmWayId = 902, nodeIds = listOf(22, 23))
+        val restored = addBackupRoads(listOf(current), listOf(outdated, coincident))
+        assertEquals(listOf("Bridge", "Other way"), restored.map { it.name })
+        assertEquals(listOf(12L, 13L), restored.first().nodeIds)
+        assertEquals(restored, addBackupRoads(restored, listOf(outdated, coincident)))
+    }
+
     @Test fun downloadedRoadJsonRetainsOsmWayNodesAndPedestrianTags() {
         val response = JSONObject("""{
             "id":901,"nodes":[1001,1002],

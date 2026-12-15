@@ -88,7 +88,7 @@ fun islandsOnTheWay(lat: Double, lon: Double, destKey: String?, dLat: Double, dL
  * Repeat and Where is it?, Route steps (places) or Islands on the way (islands), and a bar fixed at the bottom
  * with More and Stop.
  */
-class NavigationScreen : Screen() {
+class NavigationScreen(private val returnToRide: Boolean = false) : Screen() {
     private var next: TextView? = null
     private var progress: TextView? = null
     private var wasActive = false
@@ -103,7 +103,11 @@ class NavigationScreen : Screen() {
             val (scroll, ui) = UiBuilder.scrolling(host)
             titleView = ui.title(nav.lastArrivalText.ifBlank { "Navigation stopped" })
             next = null; progress = null
-            android.os.Handler(android.os.Looper.getMainLooper()).post { if (!AppGraph.nav.isActive) openTripAfterNavigation(host) }
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                if (host.currentScreen() === this && !AppGraph.nav.isActive) {
+                    if (returnToRide) host.back() else openTripAfterNavigation(host)
+                }
+            }
             return scroll
         }
         val (root, ui, bar) = UiBuilder.withBottomBar(host)
@@ -116,6 +120,17 @@ class NavigationScreen : Screen() {
             androidx.core.view.ViewCompat.replaceAccessibilityAction(c, androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_CLICK, "hear again", null)
         }
         progress = ui.info(progressText())
+        if (!isIsland && !returnToRide) {
+            val dest = t.placeId?.let(g.store::byId) ?: Selection.placeTo?.takeIf { it.name == t.name && it.lat == t.lat && it.lon == t.lon }
+                ?: mv.haluvi.navigation.data.SavedLocation(mv.haluvi.navigation.data.SavedLocation.newId(), t.name, t.lat, t.lon, 0.0)
+            if (nav.travelMode == mv.haluvi.navigation.data.TravelMode.WALKING) ui.button("Find a bus") { findBus(host, dest) }
+            else ui.button("More options") {
+                host.show { ChoiceScreen("More options", null, listOf(
+                    "Nearby buses" to { host.show { NearbyTransportScreen(boat = false, liveOnly = true) } },
+                    "Navigation details" to { host.show { DetailsScreen() } }
+                )) }
+            }
+        }
         fun routeSteps() {
             if (isIsland) {
                 val f = g.location.fix

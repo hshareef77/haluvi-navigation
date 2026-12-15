@@ -117,4 +117,9 @@ object BuiltinMaps {
         val osm = AppGraph.osm
         return osm.parsePlaces(o.getJSONArray("places")) to osm.parseRoads(o.getJSONArray("roads"))
     }
+
+    internal fun verifiedRoads(atollCode: String): List<DownloadedRoad> = runCatching {
+        val data = JSONObject(readText(atollCode))
+        AppGraph.osm.parseRoads(data.getJSONArray("roads")).filter { it.nodeIdsVerified }
+    }.getOrDefault(emptyList())
 }

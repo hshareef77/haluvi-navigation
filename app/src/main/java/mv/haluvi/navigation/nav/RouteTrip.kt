@@ -4,7 +4,9 @@ import android.content.Context
 import android.os.SystemClock
 import mv.haluvi.navigation.AppGraph
 import mv.haluvi.navigation.core.Geo
+import mv.haluvi.navigation.data.BusJourney
 import mv.haluvi.navigation.data.RouteStop
+import mv.haluvi.navigation.data.SavedLocation
 import mv.haluvi.navigation.data.TripRoute
 import mv.haluvi.navigation.feedback.TripAlerts
 import mv.haluvi.navigation.sensors.Fix
@@ -44,15 +46,20 @@ class RouteTrip(private val context: Context) {
     /** Bus rides announce every stop; other routes follow the Route settings. */
     private var announceOverride: Boolean? = null
     private val announceAll: Boolean get() = announceOverride ?: AppGraph.settings.routeAnnounceAll
-    /** For bus rides: the bus route and the stop where you got on. */
-    val busRouteId: String? get() = route?.id?.takeIf { it.startsWith("bus:") }?.split(":")?.getOrNull(1)
-    val busOnIndex: Int get() = route?.id?.takeIf { it.startsWith("bus:") }?.split(":")?.getOrNull(2)?.toIntOrNull() ?: 0
+    var journey: BusJourney? = null; private set
+    var waitingToBoard = false; private set
+    var matchedBusCode: String? = null; private set
+    private var finalDestination: SavedLocation? = null
+    var onwardDestination: SavedLocation? = null; private set
+    val busRouteId: String? get() = journey?.occurrences?.firstOrNull()?.routeId
+    val nextOccurrence get() = journey?.occurrences?.getOrNull(nextIndex)
 
     private var approached = false
     private var minD = Double.MAX_VALUE
     private var away = 0
     private var slowCount = 0
     private var offRouteMs = 0L
+    private var lastFixTime = Long.MIN_VALUE
     private val listeners = CopyOnWriteArrayList<() -> Unit>()
     private val fixListener: (Fix) -> Unit = { f -> runCatching { onFix(f) } }
 
@@ -65,19 +72,30 @@ class RouteTrip(private val context: Context) {
     val stopsLeft: Int get() = (targetIndex - nextIndex + 1).coerceAtLeast(0)
 
     /** Starts travelling on [r], getting off at stop [target]. */
-    fun start(r: TripRoute, target: Int, announceAll: Boolean? = null) {
+    fun start(r: TripRoute, target: Int, announceAll: Boolean? = null, transport: BusJourney? = null,
+              alreadyAboard: Boolean = false, destination: SavedLocation? = null) {
         stop(silent = true)
         announceOverride = announceAll
         if (r.stops.isEmpty()) return
+        onwardDestination = null
+        journey = transport
+        finalDestination = destination
+        waitingToBoard = transport != null && !alreadyAboard
         route = r
+        lastFixTime = Long.MIN_VALUE
         targetIndex = target.coerceIn(0, r.stops.size - 1)
-        nextIndex = startIndex(r, AppGraph.location.fix)
+        nextIndex = when {
+            waitingToBoard -> 0
+            transport != null -> 1
+            else -> startIndex(r, AppGraph.location.fix)
+        }
         resetStop()
         AppGraph.location.addListener(fixListener)
         AppGraph.location.acquire()
         NavigationService.ensureRunning(context)
         val t = r.stops[targetIndex]
-        val text = if (nextIndex > targetIndex) "You are already at your stop, ${t.name}."
+        val text = if (waitingToBoard) "Board at ${r.stops.first().name}. Confirm when you are aboard."
+        else if (nextIndex > targetIndex) "You are already at your stop, ${t.name}."
         else buildString {
             append("Route ${r.name}. Your stop: ${t.name}, ")
             append(if (stopsLeft == 1) "the next stop." else "$stopsLeft stops away. Next stop: ${r.stops[nextIndex].name}.")
@@ -90,12 +108,41 @@ class RouteTrip(private val context: Context) {
     fun stop(silent: Boolean = false) {
         if (route == null) return
         route = null
+        journey = null
+        matchedBusCode = null
+        finalDestination = null
+        waitingToBoard = false
         AppGraph.location.removeListener(fixListener)
         AppGraph.location.release()
         if (!silent) AppGraph.speaker.speak("Route stopped.")
         NavigationService.updateOrStop(context)
         changed()
     }
+
+    fun confirmBoarded() {
+        if (!waitingToBoard || route == null) return
+        waitingToBoard = false
+        nextIndex = 1
+        resetStop()
+        say(repeatText(), alert = false)
+        changed()
+    }
+
+    fun selectLiveBus(code: String?) {
+        matchedBusCode = code
+        changed()
+    }
+
+    fun correctUpcomingStop(index: Int) {
+        val current = route ?: return
+        if (journey == null || waitingToBoard || index !in 1..targetIndex) return
+        nextIndex = index
+        resetStop()
+        say("Next stop confirmed: ${current.stops[index].name}.", alert = false)
+        changed()
+    }
+
+    fun takeOnwardDestination(): SavedLocation? = onwardDestination.also { onwardDestination = null }
 
     fun repeatText(): String {
         val r = route ?: return lastMessage.ifBlank { "No route." }
@@ -131,8 +178,8 @@ class RouteTrip(private val context: Context) {
 
     @Volatile private var lastSayMs = 0L
 
-    /** True around a ride announcement (approaching a stop, or just spoken): Explore keeps quiet then. */
-    fun quietForExplore(): Boolean = active && (approached || SystemClock.elapsedRealtime() - lastSayMs < 8000)
+    /** Briefly reserve speech after a stop announcement. The rest of the approach is available to Explore. */
+    fun quietForExplore(): Boolean = active && SystemClock.elapsedRealtime() - lastSayMs < 2500
 
     /** "Jetty No. 5: ahead on your right, 300 meters." Straight line to your stop, from the way you travel when moving. */
     fun whereIsTargetText(): String {
@@ -163,7 +210,8 @@ class RouteTrip(private val context: Context) {
 
     private fun onFix(f: Fix) {
         val r = route ?: return
-        if (f.accuracy > 60) return
+        if (waitingToBoard || f.accuracy > 60 || f.ageMs !in 0L..10_000L || f.elapsedMs <= lastFixTime) return
+        lastFixTime = f.elapsedMs
         val s = r.stops.getOrNull(nextIndex) ?: return
         val lim = limits(s)
         val settings = AppGraph.settings
@@ -183,14 +231,14 @@ class RouteTrip(private val context: Context) {
         }
 
         // Stopped at the stop.
-        if (d <= lim.at && speed < lim.slow) slowCount++ else if (d > lim.at) slowCount = 0
+        if (d <= lim.at && f.speedMps != null && speed < lim.slow) slowCount++ else slowCount = 0
         if (slowCount >= 2) {
             if (isTarget) { arrive(s); return }
             if (announceAll) say("Stopping at ${s.name}.")
             advance(); return
         }
         // Your stop reached without stopping (very close): still arrived.
-        if (isTarget && !s.isIsland && d <= lim.at / 2) { arrive(s); return }
+        if (isTarget && !s.isIsland && journey == null && d <= lim.at / 2) { arrive(s); return }
 
         // Passed without stopping.
         if (minD <= lim.passMin && away >= 2 && speed >= 2.0) {
@@ -203,7 +251,7 @@ class RouteTrip(private val context: Context) {
         }
 
         // Missed by GPS: the following stop is clearly closer than this one.
-        if (!isTarget) {
+        if (!isTarget && (journey == null || (applicableProgress(f, s, r.stops[nextIndex + 1]) && minD <= lim.approach))) {
             val n = r.stops[nextIndex + 1]
             val d2 = stopDistance(n, f.lat, f.lon)
             if (d > lim.approach && d2 + limits(n).at < d && d2 <= limits(n).approach) {
@@ -213,7 +261,7 @@ class RouteTrip(private val context: Context) {
         }
 
         // Off the route (bus legs): far from the line between the last and the next stop.
-        if (nextIndex > 0 && !s.isIsland) {
+        if (journey == null && nextIndex > 0 && !s.isIsland) {
             val p = r.stops[nextIndex - 1]
             if (!p.isIsland) {
                 val off = Geo.distanceToSegment(f.lat, f.lon, p.lat, p.lon, s.lat, s.lon)
@@ -222,6 +270,12 @@ class RouteTrip(private val context: Context) {
             }
         }
         changed()
+    }
+
+    private fun applicableProgress(f: Fix, from: RouteStop, to: RouteStop): Boolean {
+        val bearing = f.bearing ?: return false
+        if ((f.speedMps ?: 0.0) < 2.0 || f.accuracy > 25.0) return false
+        return Geo.angleBetween(bearing, Geo.bearing(from.lat, from.lon, to.lat, to.lon)) <= 45.0
     }
 
     private fun advance() {
@@ -237,6 +291,7 @@ class RouteTrip(private val context: Context) {
     private fun arrive(s: RouteStop) {
         say("Arrived at your stop: ${s.name}.")
         AppGraph.haptics.arrival()
+        onwardDestination = finalDestination
         stop(silent = true)
     }
 }

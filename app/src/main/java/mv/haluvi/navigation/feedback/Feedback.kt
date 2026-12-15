@@ -3,11 +3,14 @@ package mv.haluvi.navigation.feedback
 import android.content.Context
 import android.media.AudioAttributes
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import mv.haluvi.navigation.data.Settings
 import mv.haluvi.navigation.data.VibrationPatterns
 
@@ -24,6 +27,9 @@ class Speaker(context: Context, private val settings: Settings) {
     private var pending: String? = null
     private var lastText = ""
     private var lastMs = 0L
+    private val main = Handler(Looper.getMainLooper())
+    private var exploreRequest: Pair<String, (Boolean) -> Unit>? = null
+    private var exploreSequence = 0L
     private lateinit var tts: TextToSpeech
 
     init { connect() }
@@ -35,11 +41,19 @@ class Speaker(context: Context, private val settings: Settings) {
     /** (Re)connects to the current default engine, e.g. after the user changes it in Android settings. */
     fun connect() {
         ready = false
+        finishExplore(false)
         if (this::tts.isInitialized) runCatching { tts.shutdown() }
         val listener = TextToSpeech.OnInitListener { status ->
             if (status == TextToSpeech.SUCCESS) {
                 ready = true
                 configure()
+                tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                    override fun onStart(utteranceId: String) = Unit
+                    override fun onDone(utteranceId: String) { resolveExplore(utteranceId, true) }
+                    @Deprecated("Deprecated in Android")
+                    override fun onError(utteranceId: String) { resolveExplore(utteranceId, false) }
+                    override fun onStop(utteranceId: String, interrupted: Boolean) { resolveExplore(utteranceId, false) }
+                })
                 pending?.let { speakNow(it, true) }
                 pending = null
             }
@@ -85,19 +99,46 @@ class Speaker(context: Context, private val settings: Settings) {
         if (t == lastText && now - lastMs < 1500) return
         lastText = t; lastMs = now
         if (!ready) { pending = t; return }
+        if (flush) finishExplore(false)
         speakNow(t, flush)
     }
 
-    private fun speakNow(text: String, flush: Boolean) {
+    /** Explore only submits a current event when the engine can speak it without interrupting guidance. */
+    fun speakExplore(text: String, complete: (Boolean) -> Unit): Boolean {
+        if (!settings.voiceOn || !mv.haluvi.navigation.AppGraph.feedbackAllowed || !ready) return false
+        if (exploreRequest != null || runCatching { tts.isSpeaking }.getOrDefault(true)) return false
+        val id = "explore:${++exploreSequence}"
+        exploreRequest = id to complete
+        if (!speakNow(text, flush = false, id = id)) {
+            finishExplore(false)
+            return false
+        }
+        main.postDelayed({ if (exploreRequest?.first == id) finishExplore(false) }, 25_000)
+        return true
+    }
+
+    private fun resolveExplore(id: String, played: Boolean) {
+        if (id.startsWith("explore:")) main.post { if (exploreRequest?.first == id) finishExplore(played) }
+    }
+
+    private fun finishExplore(played: Boolean) {
+        val request = exploreRequest ?: return
+        exploreRequest = null
+        request.second(played)
+    }
+
+    private fun speakNow(text: String, flush: Boolean, id: String = "h" + SystemClock.elapsedRealtime()): Boolean {
         applyVolumeMode()
         val params = android.os.Bundle()
         params.putInt(TextToSpeech.Engine.KEY_PARAM_STREAM,
             if (settings.voiceFeedbackMusicVolume) android.media.AudioManager.STREAM_MUSIC
             else android.media.AudioManager.STREAM_ACCESSIBILITY)
-        runCatching { tts.speak(text, if (flush) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD, params, "h" + SystemClock.elapsedRealtime()) }
+        return runCatching {
+            tts.speak(text, if (flush) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD, params, id) == TextToSpeech.SUCCESS
+        }.getOrDefault(false)
     }
 
-    fun stop() { runCatching { tts.stop() } }
+    fun stop() { finishExplore(false); runCatching { tts.stop() } }
 }
 
 /** Vibration: direction-focus vibration (continuous or a repeating pattern) and one-shot patterns. */

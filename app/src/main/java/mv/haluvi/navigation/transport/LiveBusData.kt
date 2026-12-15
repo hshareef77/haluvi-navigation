@@ -5,7 +5,7 @@ import org.json.JSONObject
 
 data class LiveBus(val code: String, val number: String, val lat: Double, val lon: Double)
 data class BusArrival(val busCode: String, val stopCode: String, val stopName: String,
-    val minutes: Int, val destination: String, val stopOrder: Int = Int.MAX_VALUE)
+    val minutes: Int, val destination: String, val stopOrder: Int = Int.MAX_VALUE, val direction: String = "I")
 data class LiveBusSnapshot(val buses: List<LiveBus>, val arrivals: List<BusArrival>,
     val receivedAt: Long, val arrivalsAvailable: Boolean, val arrivalsReceivedAt: Long = receivedAt)
 
@@ -32,19 +32,26 @@ object LiveBusParser {
 
     fun arrivals(text: String, routeCode: String): List<BusArrival> {
         require(text.length <= 1_000_000)
-        val arr = JSONObject(text).getJSONArray("inboundStopsETAList")
-        require(arr.length() <= 5000)
-        return (0 until arr.length()).mapNotNull { i ->
-            val o = arr.optJSONObject(i) ?: return@mapNotNull null
-            val route = o.optString("routeCode")
-            if (route.isNotBlank() && route != "null" && route != routeCode) return@mapNotNull null
-            val bus = o.optString("vehicleCode").trim()
-            val stop = o.optString("stopCode").trim()
-            val name = clean(o.optString("stopName"))
-            val minutes = etaMinutes(o.optString("eta")) ?: return@mapNotNull null
-            if (bus.isBlank() || bus == "null" || stop.isBlank() || stop == "null" || name.isBlank()) null
-            else BusArrival(bus, stop, name, minutes, clean(o.optString("destination")),
-                o.optInt("stopOrder", Int.MAX_VALUE).takeIf { it >= 0 } ?: Int.MAX_VALUE)
+        val root = JSONObject(text)
+        val keys = listOf("inboundStopsETAList" to "I", "outboundStopsETAList" to "O")
+        require(keys.any { root.has(it.first) })
+        return keys.flatMap { (key, direction) ->
+            if (root.isNull(key)) return@flatMap emptyList()
+            val arr = root.getJSONArray(key)
+            require(arr.length() <= 5000)
+            (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                val route = clean(o.optString("routeCode"))
+                val rowDirection = clean(o.optString("direction"))
+                if (route.isNotBlank() && route != routeCode || rowDirection.isNotBlank() && rowDirection != direction) return@mapNotNull null
+                val bus = clean(o.optString("vehicleCode"))
+                val stop = clean(o.optString("stopCode"))
+                val name = clean(o.optString("stopName"))
+                val minutes = etaMinutes(o.optString("eta")) ?: return@mapNotNull null
+                if (bus.isBlank() || stop.isBlank() || name.isBlank()) null
+                else BusArrival(bus, stop, name, minutes, clean(o.optString("destination")),
+                    o.optInt("stopOrder", Int.MAX_VALUE).takeIf { it >= 0 } ?: Int.MAX_VALUE, direction)
+            }
         }
     }
 
@@ -79,31 +86,7 @@ class BusMotion {
 }
 
 object BusArrivalText {
-    fun atStop(snapshot: LiveBusSnapshot, busCode: String, stopCode: String): BusArrival? =
-        snapshot.arrivals.filter { it.busCode == busCode && it.stopCode == stopCode }.minByOrNull { it.minutes }
-    fun next(snapshot: LiveBusSnapshot, busCode: String): BusArrival? =
-        snapshot.arrivals.filter { it.busCode == busCode }
-            .minWithOrNull(compareBy<BusArrival> { it.minutes }.thenBy { it.stopOrder })
-    fun nextSummary(snapshot: LiveBusSnapshot, busCode: String): String? = next(snapshot, busCode)?.let {
-        "Next stop: ${it.stopName}, ${time(it.minutes).replaceFirstChar { c -> c.lowercase() }}."
-    }
     fun time(minutes: Int) = when (minutes) { 0 -> "Arriving"; 1 -> "About 1 minute"; else -> "About $minutes minutes" }
-}
-
-/** Optional, one short approaching announcement per bus/stop approach. */
-class BusApproachAlerts {
-    private val announced = HashSet<String>()
-    fun reset() { announced.clear() }
-    fun next(snapshot: LiveBusSnapshot, stopCode: String, stopName: String): String? {
-        val buses = snapshot.buses.associateBy { it.code }
-        val candidates = snapshot.arrivals.filter { it.stopCode == stopCode && it.busCode in buses }
-        // A later arrival resets a previous approach; a missing bus is not an arrival.
-        candidates.filter { it.minutes > 3 }.forEach { announced.remove("$stopCode:${it.busCode}") }
-        val a = candidates.filter { it.minutes <= 2 && "$stopCode:${it.busCode}" !in announced }
-            .minByOrNull { it.minutes } ?: return null
-        announced.add("$stopCode:${a.busCode}")
-        return "Bus ${buses.getValue(a.busCode).number}. ${BusArrivalText.time(a.minutes)} at $stopName."
-    }
 }
 
 /** Positions and arrival estimates are committed independently as soon as each response arrives.

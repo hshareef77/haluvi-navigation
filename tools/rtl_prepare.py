@@ -55,7 +55,8 @@ def main(folder, date):
     for area, lst in groups:
       for r in lst:
         stops = [{"code": s["code"], "name": s["name"].strip(), "dv": s.get("dvname", ""),
-                  "lat": round(float(s["latitude"]), 6), "lon": round(float(s["longitude"]), 6), "times": times(s.get("timings"))}
+                  "lat": round(float(s["latitude"]), 6), "lon": round(float(s["longitude"]), 6),
+                  "providerOrder": s["order"], "times": times(s.get("timings"))}
                  for s in sorted(r["busRouteStopList"], key=lambda s: s["order"])]
         routes.append({"kind": "bus", "code": r["code"], "ref": r.get("routeNumber", ""), "name": r["name"].strip(),
                        "area": area, "fare": r.get("fare"), "stops": stops})

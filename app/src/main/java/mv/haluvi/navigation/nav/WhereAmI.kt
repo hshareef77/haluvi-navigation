@@ -13,12 +13,16 @@ object WhereAmI {
     fun placeParts(): String {
         val g = AppGraph
         val f = g.location.fix ?: return "waiting for GPS"
+        val surface = SurfaceClassifier.classify(f)
+        if (surface is LocationSurface.Bridge) return "on ${surface.label}"
+        if (surface == LocationSurface.Sea) return "at sea"
+        if (surface == LocationSurface.Unknown) return "GPS position available, island or road uncertain"
         val parts = ArrayList<String>()
         g.store.nearest(f.lat, f.lon).firstOrNull()?.let { h ->
             if (h.distance <= 15) parts.add("at ${h.loc.name}") else if (h.distance <= 80) parts.add("near ${h.loc.name}")
         }
         RoadDetector.roadNameAt(f.lat, f.lon)?.let { parts.add("on $it") }
-        val isl = g.shapes.islandAt(f.lat, f.lon) ?: g.islands.nearest(f.lat, f.lon)?.takeIf { it.distance <= 3000 }?.island
+        val isl = (surface as? LocationSurface.Land)?.island
         isl?.let { parts.add((if (it.type == "inhabited") it.fullName else it.spokenName) + Areas.suffix(it, f.lat, f.lon)) }
         return parts.joinToString(", ") + if (f.accuracy > 30) ", GPS is weak" else ""
     }
@@ -28,22 +32,27 @@ object WhereAmI {
         val g = AppGraph
         val f = g.location.fix ?: return "my island, waiting for GPS"
         fun nm(i: mv.haluvi.navigation.data.Island) = if (i.type == "inhabited") i.fullName else i.spokenName
-        g.shapes.islandAt(f.lat, f.lon)?.let { return "my island, ${nm(it)}${Areas.suffix(it, f.lat, f.lon)}, by GPS" }
+        when (val surface = SurfaceClassifier.classify(f)) {
+            is LocationSurface.Bridge -> return "on ${surface.label}"
+            is LocationSurface.Land -> return "my island, ${nm(surface.island)}${Areas.suffix(surface.island, f.lat, f.lon)}, by GPS"
+            LocationSurface.Unknown -> return "my island, waiting for a clearer GPS position"
+            LocationSurface.Sea -> Unit
+        }
         val hit = g.shapes.nearby(f.lat, f.lon, 30_000.0).firstOrNull()
-        if (hit != null && hit.shore > 50) return "at sea, ${Phrases.distance(hit.shore)} from ${nm(hit.island)}"
-        return g.islands.nearest(f.lat, f.lon)?.let { "my island, ${nm(it.island)}, by GPS" } ?: "my island, by GPS"
+        return hit?.let { "at sea, ${Phrases.distance(it.shore)} from ${nm(it.island)}" } ?: "at sea"
     }
 
     fun placeLine(): String {
         val g = AppGraph
         val f = g.location.fix ?: return "Waiting for GPS."
+        val surface = SurfaceClassifier.classify(f)
+        if (surface !is LocationSurface.Land) return islandLine()
         val parts = ArrayList<String>()
         g.store.nearest(f.lat, f.lon).firstOrNull()?.let { h ->
             if (h.distance <= 15) parts.add("at ${h.loc.name}") else if (h.distance <= 80) parts.add("near ${h.loc.name}")
         }
         RoadDetector.roadNameAt(f.lat, f.lon)?.let { parts.add("on $it") }
-        val isl = g.shapes.islandAt(f.lat, f.lon) ?: g.islands.nearest(f.lat, f.lon)?.takeIf { it.distance <= 3000 }?.island
-        isl?.let { parts.add(it.name) }
+        parts.add(surface.island.name)
         val text = if (parts.isEmpty()) "position known, no place name nearby" else parts.joinToString(", ")
         return "You are " + text + "." + if (f.accuracy > 30) " GPS is weak." else ""
     }
@@ -52,10 +61,14 @@ object WhereAmI {
     fun islandLine(): String {
         val g = AppGraph
         val f = g.location.fix ?: return "Waiting for GPS."
-        g.shapes.islandAt(f.lat, f.lon)?.let { return "You are on ${it.spokenName}${Areas.suffix(it, f.lat, f.lon)}." }
+        when (val surface = SurfaceClassifier.classify(f)) {
+            is LocationSurface.Bridge -> return "You are on ${surface.label}."
+            is LocationSurface.Land -> return "You are on ${surface.island.spokenName}${Areas.suffix(surface.island, f.lat, f.lon)}."
+            LocationSurface.Unknown -> return "Position known. GPS does not establish your island or road."
+            LocationSurface.Sea -> Unit
+        }
         val hit = g.shapes.nearby(f.lat, f.lon, 30_000.0).firstOrNull()
-        if (hit != null && hit.shore > 50) return "At sea, ${Phrases.distance(hit.shore)} from ${hit.island.spokenName}."
-        return g.islands.nearest(f.lat, f.lon)?.let { "Near ${it.island.name}." } ?: "Position known."
+        return hit?.let { "At sea, ${Phrases.distance(it.shore)} from ${it.island.spokenName}." } ?: "At sea."
     }
 
     suspend fun describe(): String {
@@ -63,20 +76,17 @@ object WhereAmI {
         val f = g.location.freshFix(60_000) ?: return if (!g.location.isGpsEnabled()) "Location is turned off. Please turn on location."
             else "GPS is not ready yet. Please wait a moment in an open area and try again."
 
-        val islandHit = g.islands.nearest(f.lat, f.lon)
-        // With outlines: the island you are really on (also resorts and airports), or "at sea".
-        val onIsland = g.shapes.islandAt(f.lat, f.lon)
-        val islandText = when {
-            onIsland != null -> "On ${onIsland.spokenName}${Areas.suffix(onIsland, f.lat, f.lon)}."
-            !g.shapes.isEmpty && g.islandWatcher.atSea(f) -> g.shapes.nearby(f.lat, f.lon, 20_000.0).firstOrNull()?.let {
-                "At sea, ${Phrases.distance(it.shore)} from ${it.island.spokenName}."
-            } ?: "At sea."
-            else -> null
+        val surface = SurfaceClassifier.classify(f)
+        val islandText = when (surface) {
+            is LocationSurface.Bridge -> "On ${surface.label}."
+            is LocationSurface.Land -> "On ${surface.island.spokenName}${Areas.suffix(surface.island, f.lat, f.lon)}."
+            LocationSurface.Sea -> islandLine()
+            LocationSurface.Unknown -> "GPS position available. Your island or road is uncertain."
         }
         val saved = g.store.nearest(f.lat, f.lon).firstOrNull()
         val parts = ArrayList<String>()
 
-        if (g.settings.googleReady) {
+        if (surface is LocationSurface.Land && g.settings.googleReady) {
             val (place, geo) = withContext(Dispatchers.IO) {
                 runCatching { g.google.nearestPlace(f.lat, f.lon) }.getOrNull() to runCatching { g.google.reverseGeocode(f.lat, f.lon) }.getOrNull()
             }
@@ -88,23 +98,20 @@ object WhereAmI {
             }
             val road = geo?.road?.takeIf { it.isNotBlank() } ?: RoadDetector.roadNameAt(f.lat, f.lon)
             if (road != null) parts.add("On $road.")
-            val island = islandText ?: (geo?.island?.takeIf { it.isNotBlank() } ?: islandHit?.island?.fullName)?.let { "$it." }
-            if (!island.isNullOrBlank()) parts.add(island)
         }
 
-        if (parts.isEmpty()) {
+        if (surface is LocationSurface.Land && parts.isEmpty()) {
             if (saved != null && saved.distance <= 150) {
                 val where = Phrases.where(g.compass.heading, saved.bearing)
                 parts.add(if (saved.distance <= 15) "At ${saved.loc.name}." else "Near ${saved.loc.name}, ${Phrases.distance(saved.distance)} $where.")
             }
             RoadDetector.roadNameAt(f.lat, f.lon)?.let { parts.add("On $it.") }
-            if (islandText != null) parts.add(islandText) else if (islandHit != null) parts.add("${islandHit.island.fullName}.")
-            if (parts.isEmpty()) parts.add("Your GPS position is available, but no place name was found.")
         }
+        parts.add(islandText)
         // On island trips, at sea or flying: speed and altitude too.
         val v = f.speedMps ?: 0.0
         val islandTrip = g.nav.target?.kind == NavKind.ISLAND
-        if (islandTrip || v >= 5 || islandText?.startsWith("At sea") == true) {
+        if (islandTrip || v >= 5 || surface == LocationSurface.Sea) {
             if (v >= 1) parts.add("Speed ${(v * 3.6).toInt()} km/h.")
             f.altitude?.let { alt ->
                 val a = kotlin.math.round(alt).toInt()

@@ -61,18 +61,7 @@ class IslandWatcher(
     else
         Limits(approach = 2_000.0, near = 150.0, passMax = 700.0, stopSpeed = 1.0, stopMs = 20_000, minMoveSpeed = 2.5, search = 15_000.0)
 
-    /**
-     * True when the position is on the sea. With outlines: more than 200 m from every shore.
-     * Without outlines (centre points only) it is careful: more than 3 km from every island centre,
-     * so Explore is never silenced while walking on a big island.
-     */
-    fun atSea(f: Fix): Boolean {
-        for (h in shapes.nearby(f.lat, f.lon, 5_000.0)) {
-            if (shapes.has(h.island.key)) { if (h.shore <= 200) return false }
-            else if (h.centre <= 3_000) return false
-        }
-        return true
-    }
+    fun atSea(f: Fix): Boolean = SurfaceClassifier.classify(f) == LocationSurface.Sea
 
     /** True when the background Island alerts watch is the reason to listen (no trip, no Explore). */
     fun alertsOnly(): Boolean = settings.islandAlertsOn && !nav.isActive && !exploreActive()
