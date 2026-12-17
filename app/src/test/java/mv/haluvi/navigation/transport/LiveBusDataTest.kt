@@ -209,4 +209,30 @@ class LiveBusDataTest {
     }
 
 
+
+    @Test fun dispatchIsNotArrival() {
+        assertNull(LiveBusParser.etaMinutes("Send in 5 minutes"))
+        assertEquals(5, LiveBusParser.dispatchMinutes("Send in 5 minutes"))
+        val rows = LiveBusParser.arrivals("""{"inboundStopsETAList":[{"vehicleCode":"C1","stopCode":"304","stopName":"Tow Yard","eta":"Send in 5 minutes"}]}""","133")
+        assertTrue(rows.single().dispatch)
+    }
+    @Test fun motionSurvivesRepeatedCoordinatesButExpires() {
+        val motion = BusMotion()
+        val moved = bus.copy(lat=4.2005)
+        motion.update(snapshot(1000))
+        motion.update(snapshot(6000,listOf(moved)))
+        motion.update(snapshot(11000,listOf(moved)))
+        assertTrue(motion.moving("C1"))
+        motion.update(snapshot(71000,listOf(moved)))
+        assertFalse(motion.moving("C1"))
+        assertTrue(motion.activity("C1").contains("unchanged"))
+    }
+    @Test fun fasterVisiblePollingUsesIndependentDeadline() {
+        val schedule = BusPollSchedule()
+        schedule.started(1000,5000)
+        assertFalse(schedule.due(5999,false))
+        assertTrue(schedule.due(6000,false))
+        schedule.started(6000)
+        assertEquals(13000L,schedule.nextAt)
+    }
 }
