@@ -5,7 +5,7 @@ import org.json.JSONObject
 
 data class LiveBus(val code: String, val number: String, val lat: Double, val lon: Double)
 data class BusArrival(val busCode: String, val stopCode: String, val stopName: String,
-    val minutes: Int, val destination: String, val stopOrder: Int = Int.MAX_VALUE, val direction: String = "I")
+    val minutes: Int, val destination: String, val stopOrder: Int = Int.MAX_VALUE, val direction: String = "I", val dispatch: Boolean = false)
 data class LiveBusSnapshot(val buses: List<LiveBus>, val arrivals: List<BusArrival>,
     val receivedAt: Long, val arrivalsAvailable: Boolean, val arrivalsReceivedAt: Long = receivedAt)
 
@@ -47,10 +47,12 @@ object LiveBusParser {
                 val bus = clean(o.optString("vehicleCode"))
                 val stop = clean(o.optString("stopCode"))
                 val name = clean(o.optString("stopName"))
-                val minutes = etaMinutes(o.optString("eta")) ?: return@mapNotNull null
+                val rawEta = o.optString("eta")
+                val dispatch = dispatchMinutes(rawEta)
+                val minutes = etaMinutes(rawEta) ?: dispatch ?: return@mapNotNull null
                 if (bus.isBlank() || stop.isBlank() || name.isBlank()) null
                 else BusArrival(bus, stop, name, minutes, clean(o.optString("destination")),
-                    o.optInt("stopOrder", Int.MAX_VALUE).takeIf { it >= 0 } ?: Int.MAX_VALUE, direction)
+                    o.optInt("stopOrder", Int.MAX_VALUE).takeIf { it >= 0 } ?: Int.MAX_VALUE, direction, dispatch != null)
             }
         }
     }
@@ -64,25 +66,40 @@ object LiveBusParser {
         return match.groupValues[1].toInt().takeIf { it in 0..240 }
     }
 
+    fun dispatchMinutes(value: String): Int? = Regex("^Send in (\\d{1,3})\\s+minutes?$", RegexOption.IGNORE_CASE)
+        .matchEntire(value.trim())?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it in 0..240 }
+
     private fun clean(s: String) = s.trim().takeIf { it != "null" }?.take(160) ?: ""
 }
 
 /** Only a change between recent received coordinates confirms observed movement.
  * An unchanged coordinate does not establish that the bus stopped or that its GPS is fresh. */
 class BusMotion {
-    private var previous: LiveBusSnapshot? = null
-    private var moving = emptySet<String>()
+    private data class Seen(val bus: LiveBus, val since: Long, val lastChange: Long?, val movedAt: Long?)
+    private var seen = emptyMap<String, Seen>()
+    private var now = 0L
     fun update(snapshot: LiveBusSnapshot) {
-        val old = previous
-        moving = if (old != null && snapshot.receivedAt - old.receivedAt in 5_000L..60_000L) {
-            val byCode = old.buses.associateBy { it.code }
-            snapshot.buses.filter { b -> byCode[b.code]?.let {
-                Geo.distance(it.lat, it.lon, b.lat, b.lon) in 25.0..((snapshot.receivedAt - old.receivedAt) / 1000.0 * 45.0)
-            } == true }.map { it.code }.toSet()
-        } else emptySet()
-        previous = snapshot
+        now = snapshot.receivedAt
+        seen = snapshot.buses.associate { b ->
+            val old = seen[b.code]
+            val d = old?.let { Geo.distance(it.bus.lat,it.bus.lon,b.lat,b.lon) }
+            val dt = old?.let { now-it.since } ?: 0L
+            val record = when {
+                old == null || dt < 0 -> Seen(b,now,null,null)
+                d != null && d >= 10 -> Seen(b,now,now,
+                    if (dt in 1_000L..60_000L && d <= dt/1000.0*45.0) now else null)
+                else -> old
+            }
+            b.code to record
+        }
     }
-    fun moving(code: String) = code in moving
+    fun moving(code: String) = seen[code]?.movedAt?.let { now-it <= 25_000L } == true
+    fun unchangedFor(code: String): Long? = seen[code]?.let { now-it.since }
+    fun activity(code: String): String = when {
+        moving(code) -> "Movement recently observed."
+        (unchangedFor(code) ?: 0L) >= 60_000L -> "Position unchanged for ${unchangedFor(code)!! / 60_000L} minutes."
+        else -> ""
+    }
 }
 
 object BusArrivalText {
@@ -131,7 +148,7 @@ class BusPollSchedule(private val interval: Long = INTERVAL) {
     var nextAt = 0L; private set
     private var failures = 0
     fun due(now: Long, inFlight: Boolean) = !inFlight && now >= nextAt
-    fun started(now: Long) { nextAt = now + interval }
+    fun started(now: Long, requestedInterval: Long = interval) { nextAt = now + requestedInterval }
     fun succeeded() { failures = 0 }
     fun cancelled() { nextAt = 0L }
     fun failed(now: Long) {
