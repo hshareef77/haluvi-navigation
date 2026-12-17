@@ -145,12 +145,10 @@ jobs:
           notes_file=$(mktemp)
           printf "%s\n\n" "Haluvi Navigation v$VERSION_NAME, build $VERSION_CODE." > "$notes_file"
           cat >> "$notes_file" <<'RELEASE_NOTES'
-          - Bus trips now use ordered stop occurrences, with explicit boarding, stop correction, and an optional walk after alighting. Circular routing is available when continuation is confirmed.
-          - Live bus views match recent positions to mapped routes before displaying a next stop or arrival estimate. They keep the route counts visible and update bus rows in place.
-          - Explore retries interrupted announcements and keeps its road and junction context during navigation.
-          - Offline road routing respects one-way directions, road access, and verified junctions. Bridge classification uses route and movement evidence. The Laamu airport island is now shown as Kadhdhoo.
-          - Bus and ferry planning is available from the travel menus. Road backups can restore missing road data while keeping current verified roads.
+          - Added an accessible offline Qibla Finder with automatic or manual location, compass correction, voice guidance, and alignment vibration.
+          - Improved RTL live bus tracking with adaptive refresh, stable bus rows, next-stop distance, and local arrival estimates when reliable.
+          - RTL dispatch messages are separate from arrival estimates; unchanged coordinates are not assumed to mean a bus is out of service.
 
-          R5 uses its published stop order, with its terminal treated as the end of the service. FollowMe tracking opens the provider's public page. Physical-device accessibility and real-world route checks are still pending.
+          Physical-device compass, accessibility and real-world route accuracy checks remain pending.
           RELEASE_NOTES
           gh release create "$tag" "$ASSET_PATH" --target "$GITHUB_SHA" --title "$APPLICATION_NAME v$VERSION_NAME" --notes-file "$notes_file"
