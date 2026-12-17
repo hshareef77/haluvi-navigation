@@ -66,7 +66,7 @@ object LiveBusParser {
         return match.groupValues[1].toInt().takeIf { it in 0..240 }
     }
 
-    fun dispatchMinutes(value: String): Int? = Regex("^Send in (\\d{1,3})\\s+minutes?$", RegexOption.IGNORE_CASE)
+    fun dispatchMinutes(value: String): Int? = Regex("""^Send in ([0-9]{1,3}) +minutes?$""", RegexOption.IGNORE_CASE)
         .matchEntire(value.trim())?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it in 0..240 }
 
     private fun clean(s: String) = s.trim().takeIf { it != "null" }?.take(160) ?: ""
