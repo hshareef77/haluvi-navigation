@@ -46,7 +46,9 @@ class CompassTracker(private val context: Context) : SensorEventListener {
     @Volatile var needsCalibration: Boolean = false
         private set
 
-    private var declination = 0.0
+    @Volatile private var declination = 0.0
+    @Volatile var magneticHeading: Double = 0.0
+        private set
     var onCalibrationNeeded: (() -> Unit)? = null
 
     fun addListener(l: (Double) -> Unit) { listeners.add(l) }
@@ -140,6 +142,7 @@ class CompassTracker(private val context: Context) : SensorEventListener {
         val now = SystemClock.elapsedRealtime()
         if (Geo.angleBetween(smooth, heading) > 2.0) lastMoveMs = now
         heading = smooth
+        magneticHeading = Geo.normalize(smooth - declination)
         if (now - lastNotifyMs >= 50) {
             lastNotifyMs = now
             listeners.forEach { runCatching { it(smooth) } }
