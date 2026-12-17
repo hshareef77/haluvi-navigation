@@ -53,6 +53,9 @@ class QiblaScreen : Screen() {
         degrees = ui.info("")
         distance = ui.info("")
         location = ui.info("")
+        if (prefs.getBoolean("large", false)) listOf(status,degrees,distance,location).forEach { it?.textSize = 26f }
+        if (!host.hasLocationPermission()) ui.button(tr("Allow location","ސަރަހައްދު ހޯދަން ހުއްދަ ދޭ")) { host.requestPermissionsIfNeeded() }
+        else if (!AppGraph.location.isGpsEnabled()) ui.button(tr("Turn on location","ސަރަހައްދު ހޯދުން އޮންކުރޭ")) { host.openLocationSettings() }
         ui.button(tr("Settings", "ސެޓިންގް")) { host.show { QiblaSettingsScreen(this) } }
         ui.button(tr("About", "އެޕްލިކޭޝަނާއި ބެހޭ މައުލޫމާތު")) {
             host.show { TextScreen("Qibla", listOf("Offline great-circle direction to the Kaaba. Hold the phone flat or upright and turn slowly. Keep away from magnetic objects.", "Based on Qibla MV by Hussain Shareef.")) }
@@ -88,8 +91,8 @@ class QiblaScreen : Screen() {
             return
         }
         val target = QiblaMath.bearing(lat, lon)
-        val correctionLat = fix?.lat ?: lat
-        val correctionLon = fix?.lon ?: lon
+        val correctionLat = lat
+        val correctionLon = lon
         val key = Pair(kotlin.math.round(correctionLat*100)/100, kotlin.math.round(correctionLon*100)/100)
         if (correctionKey != key) {
             correction = android.hardware.GeomagneticField(correctionLat.toFloat(),correctionLon.toFloat(),0f,System.currentTimeMillis()).declination.toDouble()
@@ -103,7 +106,7 @@ class QiblaScreen : Screen() {
         text(location, if (auto) "${tr("Current location", "ތިބާ މިހާރު ހުރި ސަރަހައްދު")}: ${g.shapes.islandAt(lat,lon)?.name ?: "%.4f, %.4f".format(lat,lon)}" else prefs.getString("name","Manual location") ?: "Manual location")
         if (!g.compass.available || g.compass.needsCalibration || !g.uiVisible || lastSensorMs == 0L || now-lastSensorMs > 2000 || (auto && (fix == null || fix.accuracy > 1000))) {
             stopFeedback()
-            text(status, if (!g.compass.available) "Compass unavailable" else if (g.compass.needsCalibration) "Compass needs calibration. Move the phone in a figure eight." else if (auto && (fix == null || fix.accuracy > 1000)) "Waiting for accurate location." else "Waiting for compass readings.")
+            text(status, if (!g.compass.available) tr("Compass unavailable","ސަމުގާ ލިބެން ނެތް") else if (g.compass.needsCalibration) tr("Compass needs calibration. Move the phone in a figure eight.","ސަމުގާ ރަނގަޅުކުރަން ފޯނު 8 ގެ ޝަކުލަށް ހިއްލާ") else if (auto && (fix == null || fix.accuracy > 1000)) tr("Waiting for accurate location.","ރަނގަޅު ސަރަހައްދެއް ލިބެން މަޑުކުރަނީ") else tr("Waiting for compass readings.","ސަމުގާގެ މަޢުލޫމާތު ލިބެން މަޑުކުރަނީ"))
             dial?.setDirection(delta.toFloat(), false)
             return
         }
@@ -154,29 +157,30 @@ private class QiblaDial(context: Context): View(context) {
 
 class QiblaSettingsScreen(private val parent: QiblaScreen): Screen() {
     private val prefs get()=host.getSharedPreferences("qibla",Context.MODE_PRIVATE)
+    private fun tr(en:String,dv:String)=if(prefs.getBoolean("dv",false)) dv else en
     override fun create(): View {
         val (scroll,ui)=UiBuilder.scrolling(host)
-        titleView=ui.title("Qibla settings")
+        titleView=ui.title(tr("Qibla settings","ޤިބްލަ ސެޓިންގް"))
         fun toggle(label:String,key:String,default:Boolean) {
             val s=Switch(host); s.text=label; s.setTextColor(UiColors.TEXT); s.textSize=18f; s.minHeight=host.dp(56)
             s.isChecked=prefs.getBoolean(key,default)
             s.setOnCheckedChangeListener { _,v -> prefs.edit().putBoolean(key,v).apply() }
             ui.root.addView(s)
         }
-        toggle("Automatic location","auto",true)
-        ui.button("Select saved place") {
+        toggle(tr("Automatic location","އޮޓޯއިން ސަރަހައްދު ދެނެގަތުން"),"auto",true)
+        ui.button(tr("Select saved place","ރައްކާ ކުރެވިފައިވާ ސަރަހައްދުތަށް")) {
             host.show { ChoosePlaceScreen("Qibla location") { place ->
                 save(place.name,place.lat,place.lon); host.backTo(parent)
             } }
         }
-        ui.button("Select Maldives island") {
+        ui.button(tr("Select Maldives island","ދިވެހި ރާއްޖޭގެ ރަށްތަށް")) {
             host.show { AtollPickerScreen { island -> save(island.name,island.lat,island.lon); host.backTo(parent) } }
         }
-        ui.button("Save current location") {
+        ui.button(tr("Save current location","މިހާރު ހުރި ސަރަހައްދު ރައްކާ ކޮށްލާ")) {
             val fix=AppGraph.location.freshFix(60_000)
             if(fix==null) host.say("Waiting for GPS.") else { save("Saved current location",fix.lat,fix.lon); host.backTo(parent) }
         }
-        ui.button("Enter coordinates") {
+        ui.button(tr("Enter coordinates","ކޯޑިނޭޓް ޖަހާލާ")) {
             host.show { object: Screen() {
                 override fun create():View {
                     val (s,u)=UiBuilder.scrolling(host); titleView=u.title("Manual location")
@@ -190,10 +194,11 @@ class QiblaSettingsScreen(private val parent: QiblaScreen): Screen() {
                 }
             } }
         }
-        toggle("Voice instruction","voice",true)
-        toggle("Alignment vibration","vibration",true)
-        toggle("Dhivehi guidance","dv",false)
-        ui.button("Back"){host.back()}
+        toggle(tr("Voice instruction","އަޑުން އިރުޝާދު ދިނުން"),"voice",true)
+        toggle(tr("Alignment vibration","ވައިބުރޭޓުވުން"),"vibration",true)
+        toggle(tr("Large text","ލިޔުމުގެ ބޮޑުމިން"),"large",false)
+        toggle("Language: Dhivehi / ދިވެހި","dv",false)
+        ui.button(tr("Back","ފަހަތަށް")){host.back()}
         return scroll
     }
     private fun save(name:String,lat:Double,lon:Double) {
