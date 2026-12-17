@@ -33,9 +33,14 @@ class QiblaScreen : Screen() {
     private var vibrating = false
     private var listening = false
     private var lastHeading: Double? = null
+    private var lastSensorMs = 0L
+    private var lastRenderMs = 0L
     private var lastMotion = 0L
     private val listener: (Double) -> Unit = { heading ->
-        if (AppGraph.uiVisible && host.currentScreen() === this) update(heading)
+        lastSensorMs = SystemClock.elapsedRealtime()
+        if (AppGraph.uiVisible && host.currentScreen() === this && lastSensorMs-lastRenderMs >= 150) {
+            lastRenderMs=lastSensorMs; update(heading)
+        }
     }
     private fun tr(en: String, dv: String) = if (prefs.getBoolean("dv", false)) dv else en
     private fun text(v: TextView?, s: String) { if (v?.text?.toString() != s) v?.text = s }
@@ -55,6 +60,7 @@ class QiblaScreen : Screen() {
         ui.button(tr("Back", "ފަހަތަށް")) { host.back() }
         if (!listening) { AppGraph.compass.addListener(listener); listening = true }
         lastHeading = null
+        lastSensorMs = 0L
         lastMotion = SystemClock.elapsedRealtime()
         update(AppGraph.compass.heading)
         return scroll
@@ -85,7 +91,7 @@ class QiblaScreen : Screen() {
         text(degrees, "${tr("Compass", "ސަމުގާ")}: ${Geo.degreesInt(heading)} $deg. ${tr("Qibla", "ޤިބްލަ")}: ${Geo.degreesInt(target)} $deg.")
         text(distance, "${tr("Distance to Kaaba", "ކައުބާއާއި ދެމެދު ހުރި ދުރުމިން")}: ${(QiblaMath.distance(lat,lon)/1000).roundToInt()} ${tr("km","ކިލޯމީޓަރު")}")
         text(location, if (auto) "${tr("Current location", "ތިބާ މިހާރު ހުރި ސަރަހައްދު")}: ${g.shapes.islandAt(lat,lon)?.name ?: "%.4f, %.4f".format(lat,lon)}" else prefs.getString("name","Manual location") ?: "Manual location")
-        if (!g.compass.available || g.compass.needsCalibration || !g.uiVisible || fix == null || (auto && fix.accuracy > 1000)) {
+        if (!g.compass.available || g.compass.needsCalibration || !g.uiVisible || lastSensorMs == 0L || now-lastSensorMs > 2000 || (auto && (fix == null || fix.accuracy > 1000))) {
             stopFeedback()
             text(status, if (!g.compass.available) "Compass unavailable" else if (g.compass.needsCalibration) "Compass needs calibration. Move the phone in a figure eight." else "Current location needed for reliable compass correction.")
             dial?.setDirection(delta.toFloat(), false)
@@ -94,7 +100,7 @@ class QiblaScreen : Screen() {
         val old = lastHeading
         if (old == null || abs(QiblaMath.turn(old,heading)) >= 1.0) { lastMotion = now; lastHeading = heading }
         val stable = now-lastMotion >= 600
-        val exact = abs(delta).roundToInt() == 0
+        val exact = abs(delta) <= if (aligned) 2.0 else 1.0
         val message = if (exact) tr("Qibla aligned","ޤިބްލަ ދިމާވެއްޖެ") else
             "${if(delta < 0) tr("Turn left","ވާތްފަރާތަށް އަނބުރާލާ") else tr("Turn right","ކަނާތްފަރާތަށް އަނބުރާލާ")} ${abs(delta).roundToInt()} $deg"
         text(status,message)
@@ -103,7 +109,7 @@ class QiblaScreen : Screen() {
         if (exact && exclusive && prefs.getBoolean("vibration",true)) {
             if (!g.haptics.focusRunning) { g.haptics.startFocus(); vibrating = g.haptics.focusRunning }
         } else if (vibrating) { g.haptics.stopFocus(); vibrating = false }
-        if (exclusive && prefs.getBoolean("voice",true) && (exact || stable) &&
+        if (exclusive && prefs.getBoolean("voice",true) && stable &&
             ((exact && !aligned) || (stable && !wasStable) || now-lastSpeech>=3000)) {
             host.speak(message); lastSpeech=now
         }
@@ -148,7 +154,7 @@ class QiblaSettingsScreen(private val parent: QiblaScreen): Screen() {
             ui.root.addView(s)
         }
         toggle("Automatic location","auto",true)
-        ui.button("Select island or saved place") {
+        ui.button("Select saved place") {
             host.show { ChoosePlaceScreen("Qibla location") { place ->
                 save(place.name,place.lat,place.lon); host.backTo(parent)
             } }
