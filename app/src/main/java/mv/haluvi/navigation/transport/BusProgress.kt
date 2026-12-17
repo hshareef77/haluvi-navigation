@@ -92,7 +92,7 @@ internal class BusProgressTracker(val geometry: BusRouteGeometry) {
         val distance = Geo.distance(previous.bus.lat, previous.bus.lon, bus.lat, bus.lon)
         val prior = previous.progress
         if (distance < 10.0) {
-            val saved = prior?.takeIf { now - it.lastMovement <= 120_000L && geometry.toStop(it.match, geometry.next(it.match))?.first?.let { d -> d > 35.0 } == true || now - it.lastMovement <= 40_000L }
+            val saved = prior?.takeIf { now - it.lastMovement <= 40_000L || (now - it.lastMovement <= 120_000L && geometry.toStop(it.match, geometry.next(it.match))?.first?.let { d -> d > 35.0 } == true) }
             return if (now - previous.time < 22_000L) previous.copy(progress = saved) else unknown.copy(progress = saved)
         }
         val seconds = (now - previous.time) / 1000.0
@@ -126,7 +126,7 @@ internal class BusProgressTracker(val geometry: BusRouteGeometry) {
     fun estimate(snapshot: LiveBusSnapshot, code: String, destination: BusStopOccurrence): Estimate? {
         val progress = progress(code) ?: return null
         val (distance, stops) = geometry.toStop(progress.match, destination) ?: return null
-        val movingSpeed = progress.speed?.takeIf { it in 1.5..30.0 && snapshot.receivedAt - progress.lastMovement <= 25_000 }
+        val movingSpeed = progress.speed?.takeIf { it in 1.5..30.0 && snapshot.receivedAt - progress.lastMovement <= 15_000 }
         if (snapshot.arrivalsAvailable && destination.stop.code.isNotBlank() &&
             progress.anchorReceivedAt?.let { snapshot.arrivalsReceivedAt >= it } != false) {
             val stop = destination.stop
