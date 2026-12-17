@@ -1,0 +1,78 @@
+name: RTL live feed observation
+on:
+  push:
+    branches: [diagnostics/rtl-live-observation]
+    paths: ['.github/workflows/rtl-live-observation.yml']
+permissions:
+  contents: read
+jobs:
+  observe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - name: Observe public RTL feeds
+        shell: bash
+        run: |
+          python -u - <<'PY'
+          import json,time,urllib.request,urllib.error,statistics,datetime,collections
+          base='https://bo.rtl.mv:4455/maldives/api/'
+          routes=json.load(open('app/src/main/assets/rtl/rtl_transport.json'))['routes']
+          routes=[r for r in routes if r.get('kind')=='bus' and r.get('area')=='Greater Male']
+          print('Routes:',[(r['code'],r['ref'],r['name']) for r in routes])
+          def request(path,code):
+              t=time.monotonic()
+              req=urllib.request.Request(base+path,data=json.dumps({'routeCode':str(code)}).encode(),headers={'Content-Type':'application/json'},method='POST')
+              with urllib.request.urlopen(req,timeout=10) as resp:
+                  data=json.load(resp)
+                  headers={k:v for k,v in resp.headers.items() if k.lower() in ('date','age','cache-control','etag','last-modified','via')}
+              return data,round((time.monotonic()-t)*1000),headers
+          pos='booking/v1/bus/livecoordinates'
+          eta='gps-engine/eta/all-stops-of-route'
+          selected=[]
+          for r in routes[:12]:
+              try:
+                  d,ms,h=request(pos,r['code'])
+                  print('Discovery',r['ref'],ms,len(d.get('busList') or []),h)
+                  if d.get('busList'): selected.append(r)
+                  if len(selected)==2: break
+              except Exception as e:
+                  print('Discovery error',type(e).__name__,str(e))
+                  if isinstance(e,urllib.error.HTTPError) and e.code in (401,403,429): raise SystemExit('Access or rate limit; stopping')
+                  if isinstance(e,urllib.error.URLError): raise SystemExit('Connectivity failure; stopping')
+              time.sleep(3)
+          if not selected: raise SystemExit('No active routes observed')
+          for r in selected:
+              code=r['code']; prev={}; changes=collections.defaultdict(list); latencies=[]; repeats=0; missing=[]; prev_eta=None; eta_changes=0; n=0
+              start=time.monotonic(); next_eta=start
+              print('Observing',r['ref'],code)
+              while time.monotonic()-start<100:
+                  t=time.monotonic()
+                  try:
+                      d,ms,h=request(pos,code); latencies.append(ms); n+=1
+                      rows=d.get('busList') or []
+                      if n==1: print('Position schema',list(d),sorted({k for row in rows for k in row}), 'headers',h)
+                      cur={str(x.get('busCode')):(x.get('latitude'),x.get('longitude')) for x in rows}
+                      changed=[k for k,v in cur.items() if k in prev and prev[k]!=v]
+                      if cur==prev: repeats+=1
+                      for k in changed: changes[k].append(round(time.monotonic()-start,2))
+                      prev=cur
+                      print('Position',datetime.datetime.now(datetime.timezone.utc).isoformat(),ms,'ms','buses',len(cur),'changed',changed)
+                      if time.monotonic()>=next_eta:
+                          e,em,eh=request(eta,code)
+                          erows=[x for key in ('inboundStopsETAList','outboundStopsETAList') for x in (e.get(key) or [])]
+                          if prev_eta is None: print('ETA schema',list(e),sorted({k for x in erows for k in x}), 'headers',eh)
+                          sig=sorted(str((x.get('vehicleCode'),x.get('stopCode'),x.get('eta'),x.get('direction'))) for x in erows)
+                          if prev_eta is not None and sig!=prev_eta: eta_changes+=1
+                          prev_eta=sig
+                          absent=sorted(set(cur)-{str(x.get('vehicleCode')) for x in erows})
+                          missing.append(len(absent))
+                          print('ETA',em,'ms','rows',len(erows),'buses without rows',absent,'ETA formats',sorted({str(x.get('eta')) for x in erows})[:30])
+                          next_eta=time.monotonic()+15
+                  except Exception as e:
+                      print('Observation error',type(e).__name__,str(e))
+                      if isinstance(e,urllib.error.HTTPError) and e.code in (401,403,429): raise SystemExit('Access or rate limit; stopping')
+                      time.sleep(10)
+                  time.sleep(max(0,3-(time.monotonic()-t)))
+              print('SUMMARY',json.dumps({'route':r['ref'],'samples':n,'identical_snapshots':repeats,'median_latency_ms':statistics.median(latencies) if latencies else None,'max_latency_ms':max(latencies,default=None),'observed_change_seconds':dict(changes),'eta_changes':eta_changes,'missing_eta_counts':missing}))
+          PY
