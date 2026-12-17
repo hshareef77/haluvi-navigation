@@ -71,6 +71,8 @@ class QiblaScreen : Screen() {
         aligned = false
         wasStable = false
     }
+    private var correctionKey: Pair<Double,Double>? = null
+    private var correction = 0.0
     private fun update(heading: Double) {
         val g = AppGraph
         val now = SystemClock.elapsedRealtime()
@@ -86,26 +88,34 @@ class QiblaScreen : Screen() {
             return
         }
         val target = QiblaMath.bearing(lat, lon)
-        val delta = QiblaMath.turn(heading, target)
+        val correctionLat = fix?.lat ?: lat
+        val correctionLon = fix?.lon ?: lon
+        val key = Pair(kotlin.math.round(correctionLat*100)/100, kotlin.math.round(correctionLon*100)/100)
+        if (correctionKey != key) {
+            correction = android.hardware.GeomagneticField(correctionLat.toFloat(),correctionLon.toFloat(),0f,System.currentTimeMillis()).declination.toDouble()
+            correctionKey = key
+        }
+        val trueHeading = Geo.normalize(g.compass.magneticHeading + correction)
+        val delta = QiblaMath.turn(trueHeading, target)
         val deg = tr("degrees", "ޑިގުރީ")
-        text(degrees, "${tr("Compass", "ސަމުގާ")}: ${Geo.degreesInt(heading)} $deg. ${tr("Qibla", "ޤިބްލަ")}: ${Geo.degreesInt(target)} $deg.")
+        text(degrees, "${tr("Compass", "ސަމުގާ")}: ${Geo.degreesInt(trueHeading)} $deg. ${tr("Qibla", "ޤިބްލަ")}: ${Geo.degreesInt(target)} $deg.")
         text(distance, "${tr("Distance to Kaaba", "ކައުބާއާއި ދެމެދު ހުރި ދުރުމިން")}: ${(QiblaMath.distance(lat,lon)/1000).roundToInt()} ${tr("km","ކިލޯމީޓަރު")}")
         text(location, if (auto) "${tr("Current location", "ތިބާ މިހާރު ހުރި ސަރަހައްދު")}: ${g.shapes.islandAt(lat,lon)?.name ?: "%.4f, %.4f".format(lat,lon)}" else prefs.getString("name","Manual location") ?: "Manual location")
         if (!g.compass.available || g.compass.needsCalibration || !g.uiVisible || lastSensorMs == 0L || now-lastSensorMs > 2000 || (auto && (fix == null || fix.accuracy > 1000))) {
             stopFeedback()
-            text(status, if (!g.compass.available) "Compass unavailable" else if (g.compass.needsCalibration) "Compass needs calibration. Move the phone in a figure eight." else "Current location needed for reliable compass correction.")
+            text(status, if (!g.compass.available) "Compass unavailable" else if (g.compass.needsCalibration) "Compass needs calibration. Move the phone in a figure eight." else if (auto && (fix == null || fix.accuracy > 1000)) "Waiting for accurate location." else "Waiting for compass readings.")
             dial?.setDirection(delta.toFloat(), false)
             return
         }
         val old = lastHeading
-        if (old == null || abs(QiblaMath.turn(old,heading)) >= 1.0) { lastMotion = now; lastHeading = heading }
+        if (old == null || abs(QiblaMath.turn(old,trueHeading)) >= 1.0) { lastMotion = now; lastHeading = trueHeading }
         val stable = now-lastMotion >= 600
-        val exact = abs(delta) <= if (aligned) 2.0 else 1.0
+        val exact = abs(delta) <= (if (aligned) 2.0 else 1.0)
         val message = if (exact) tr("Qibla aligned","ޤިބްލަ ދިމާވެއްޖެ") else
             "${if(delta < 0) tr("Turn left","ވާތްފަރާތަށް އަނބުރާލާ") else tr("Turn right","ކަނާތްފަރާތަށް އަނބުރާލާ")} ${abs(delta).roundToInt()} $deg"
         text(status,message)
         dial?.setDirection(delta.toFloat(),exact)
-        val exclusive = !g.nav.isActive && !g.explore.active && !g.routeTrip.active
+        val exclusive = g.uiVisible && !g.nav.isActive && !g.explore.active && !g.routeTrip.active
         if (exact && exclusive && prefs.getBoolean("vibration",true)) {
             if (!g.haptics.focusRunning) { g.haptics.startFocus(); vibrating = g.haptics.focusRunning }
         } else if (vibrating) { g.haptics.stopFocus(); vibrating = false }
