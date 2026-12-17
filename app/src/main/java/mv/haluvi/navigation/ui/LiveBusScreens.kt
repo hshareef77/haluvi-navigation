@@ -101,7 +101,7 @@ class LiveBusSession(val route: BusRoute) {
         val now = SystemClock.elapsedRealtime()
         fun refresh(schedule: BusPollSchedule, onFailure: () -> Unit, onSuccess: suspend () -> Unit) {
             if (!schedule.due(now, rideRequests[schedule]?.isActive == true)) return
-            schedule.started(now)
+            schedule.started(now, if (schedule === positionSchedule) openPositionInterval() else BusPollSchedule.ARRIVAL_INTERVAL)
             rideRequests[schedule] = scope.launch {
                 try {
                     onSuccess()
@@ -139,24 +139,8 @@ class LiveBusSession(val route: BusRoute) {
         return "Bus ${candidate.first.number}. ${candidate.second.text()} at ${stop.stop.name}."
     }
 
-    fun orderedBuses(): List<LiveBus> {
-        val buses = snapshot?.buses.orEmpty()
-        val tracker = progress ?: return buses.sortedBy { it.code }
-        if (!fresh(SystemClock.elapsedRealtime())) return buses.sortedBy { it.code }
-        val stop = chosenStop
-        val arrivalTimes = if (stop == null) emptyMap() else buses.associate { it.code to estimate(it.code, stop)?.minutes }
-        val walking = walkSeconds
-        return if (stop != null) buses.sortedWith(compareBy({ bus ->
-            val minutes = arrivalTimes[bus.code]
-            when {
-                minutes == null -> 2
-                walking != null && minutes * 60 < walking + 20 -> 1
-                else -> 0
-            }
-        }, { arrivalTimes[it.code] ?: Int.MAX_VALUE }, { it.code }))
-        else buses.sortedWith(compareBy({ tracker.progress(it.code)?.let { p -> tracker.geometry.order(p.match) } ?: Double.MAX_VALUE },
-            { it.code }))
-    }
+    fun orderedBuses(): List<LiveBus> = snapshot?.buses.orEmpty().sortedBy { it.code }
+    fun openPositionInterval(): Long = if (snapshot?.buses.orEmpty().any { motion.moving(it.code) }) 5_000L else 7_000L
     fun fresh(now: Long) = state.positionsFresh(now)
     fun status(now: Long): String {
         val s = snapshot
@@ -200,7 +184,8 @@ class LiveBusSession(val route: BusRoute) {
         val nextStatus = if (next == null) "Next stop unavailable." else {
             val eta = progress?.estimate(s, bus.code, next)
             val time = eta?.let { ", " + it.text().replaceFirstChar(Char::lowercase) } ?: ", arrival estimate unavailable"
-            "Next stop: ${next.stop.name}, stop ${next.index + 1} of ${stops.size}$time."
+            val distance = progress?.distanceTo(bus.code, next)?.let { ", " + mv.haluvi.navigation.core.Fmt.meters(it) }.orEmpty()
+            "Next stop: ${next.stop.name}, stop ${next.index + 1} of ${stops.size}$distance$time."
         }
         val arrival = chosenStop?.let { stop ->
             estimate(bus.code, stop)?.let {
@@ -210,7 +195,8 @@ class LiveBusSession(val route: BusRoute) {
             }
                 ?: " Arrival estimate for ${stop.stop.name} unavailable."
         }.orEmpty()
-        return "Bus ${bus.number}. ${position(bus)} $nextStatus$arrival"
+        val dispatch = s.arrivals.filter { it.busCode == bus.code && it.dispatch }.map { it.minutes }.distinct().singleOrNull()?.let { " RTL dispatch: in $it minutes." }.orEmpty()
+        return "Bus ${bus.number}. ${position(bus)} $nextStatus$arrival$dispatch ${motion.activity(bus.code)}".trim()
     }
     fun receivedText(now: Long): String {
         val s = snapshot ?: return "Not received yet."
@@ -332,7 +318,7 @@ abstract class LiveBusScreen(protected val session: LiveBusSession) : Screen() {
     private fun startPositions(manual: Boolean = false) {
         if (!isCurrentVisible() || positionRequest?.isActive == true) return
         val token = Any(); positionToken = token
-        session.positionSchedule.started(SystemClock.elapsedRealtime())
+        session.positionSchedule.started(SystemClock.elapsedRealtime(), session.openPositionInterval())
         positionRequest = host.scope.launch {
             try {
                 val buses = session.client.positions(session.routeCode)
@@ -490,16 +476,7 @@ class RouteBusListScreen(session: LiveBusSession) : LiveBusScreen(session) {
             if (button.isAccessibilityFocused || button.hasFocus()) button.setIfChanged("Bus $code. No longer reported.")
             else { rows.root.removeView(button); buttons.remove(code) }
         }
-        // Reuse each row and defer moves until navigation focus leaves the fleet.
-        if (buttons.values.none { it.isAccessibilityFocused || it.hasFocus() }) {
-            for ((index, bus) in buses.withIndex()) {
-                val button = buttons.getValue(bus.code)
-                if (rows.root.indexOfChild(button) != index) {
-                    rows.root.removeView(button)
-                    rows.root.addView(button, index)
-                }
-            }
-        }
+        // Keep existing rows in their original positions; newly reported buses append.
     }
 }
 
@@ -528,8 +505,7 @@ class LiveBusDetailScreen(session: LiveBusSession, private val code: String) : L
         val snapshot = session.snapshot
         val bus = snapshot?.buses?.firstOrNull { it.code == code }
         status.setIfChanged(session.status(now))
-        detail.setIfChanged(if (bus == null) "This bus is no longer reported." else session.label(bus) +
-            if (session.fresh(now) && session.motion.moving(code)) " Position changing." else "")
+        detail.setIfChanged(if (bus == null) "This bus is no longer reported." else session.label(bus))
         val stop = session.chosenStop
         choose.setIfChanged(stop?.let { "Change arrival stop: ${it.stop.name}" } ?: "Choose a stop")
         arrival.setIfChanged(when {

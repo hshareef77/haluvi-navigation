@@ -92,7 +92,7 @@ internal class BusProgressTracker(val geometry: BusRouteGeometry) {
         val distance = Geo.distance(previous.bus.lat, previous.bus.lon, bus.lat, bus.lon)
         val prior = previous.progress
         if (distance < 10.0) {
-            val saved = prior?.takeIf { now - it.lastMovement <= 40_000L }
+            val saved = prior?.takeIf { now - it.lastMovement <= 40_000L || (now - it.lastMovement <= 120_000L && geometry.toStop(it.match, geometry.next(it.match))?.first?.let { d -> d > 35.0 } == true) }
             return if (now - previous.time < 22_000L) previous.copy(progress = saved) else unknown.copy(progress = saved)
         }
         val seconds = (now - previous.time) / 1000.0
@@ -120,6 +120,9 @@ internal class BusProgressTracker(val geometry: BusRouteGeometry) {
     fun progress(code: String): Progress? = reports[code]?.progress
     fun next(code: String): BusStopOccurrence? = progress(code)?.let { geometry.next(it.match) }
 
+    fun distanceTo(code: String, destination: BusStopOccurrence): Double? =
+        progress(code)?.let { geometry.toStop(it.match, destination)?.first }
+
     fun estimate(snapshot: LiveBusSnapshot, code: String, destination: BusStopOccurrence): Estimate? {
         val progress = progress(code) ?: return null
         val (distance, stops) = geometry.toStop(progress.match, destination) ?: return null
@@ -129,7 +132,7 @@ internal class BusProgressTracker(val geometry: BusRouteGeometry) {
             val stop = destination.stop
             val repeatedCode = geometry.topology.stops.count { it.stop.code == stop.code } > 1
             val rows = snapshot.arrivals.filter { row ->
-                row.busCode == code && row.stopCode == stop.code && row.direction == geometry.topology.rtlDirection && when {
+                !row.dispatch && row.busCode == code && row.stopCode == stop.code && row.direction == geometry.topology.rtlDirection && when {
                     stop.providerOrder != null -> row.stopOrder == stop.providerOrder || (!repeatedCode && row.stopOrder == Int.MAX_VALUE)
                     else -> !repeatedCode
                 }

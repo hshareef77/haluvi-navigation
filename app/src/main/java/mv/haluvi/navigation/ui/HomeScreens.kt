@@ -33,6 +33,7 @@ class HomeScreen : Screen() {
             if (g.routeTrip.active) host.show { RouteTripScreen() }
         }
         ui.button(if (g.explore.active) "Explore, running" else "Explore") { host.show { ExploreScreen() } }
+        ui.button("Find Qibla") { host.show { QiblaScreen() } }
         ui.button("Settings") { host.show { SettingsScreen() } }
         return scroll
     }
