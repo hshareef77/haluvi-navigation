@@ -145,6 +145,7 @@ jobs:
           notes_file=$(mktemp)
           printf "%s\n\n" "Haluvi Navigation v$VERSION_NAME, build $VERSION_CODE." > "$notes_file"
           cat >> "$notes_file" <<'RELEASE_NOTES'
+          - Improved location descriptions when island boundaries or GPS accuracy are uncertain, with independent nearby place and road lookup.
           - Faster Qibla alignment vibration with a one-degree entry and exit tolerance.
           - More responsive GPS processing and Explore announcements.
           - Physical road and intersection announcements during navigation, with priority for important road speech.

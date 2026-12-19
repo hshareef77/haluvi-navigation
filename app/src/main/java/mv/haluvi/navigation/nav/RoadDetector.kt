@@ -34,7 +34,8 @@ object RoadDetector {
         while (history.size > 200) history.removeFirst()
     }
 
-    fun islandKeyAt(lat: Double, lon: Double): String? = AppGraph.islands.nearest(lat, lon)?.takeIf { it.distance <= 5000 }?.island?.key
+    fun islandKeyAt(lat: Double, lon: Double): String? = AppGraph.shapes.islandAt(lat, lon)?.key
+        ?: AppGraph.islands.nearest(lat, lon)?.takeIf { it.distance <= 5000 }?.island?.key
 
     fun roadsAt(lat: Double, lon: Double): Pair<String, List<DownloadedRoad>>? {
         val key = islandKeyAt(lat, lon) ?: return null
