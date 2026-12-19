@@ -113,11 +113,13 @@ class ExploreEngine(
         val key: String get() = name.lowercase() + "@" + String.format(Locale.US, "%.4f,%.4f", lat, lon)
     }
 
+    private val fixListener: (Fix) -> Unit = { if (active) runCatching { step() } }
+
     private val loop = object : Runnable {
         override fun run() {
             if (!active) return
             runCatching { step() }
-            main.postDelayed(this, 1500)
+            main.postDelayed(this, 1000)
         }
     }
 
@@ -137,6 +139,7 @@ class ExploreEngine(
         roadText = ""; lastSpoken = ""
         statusText = "Explore is on. Waiting for good GPS."
         NavigationService.ensureRunning(context)
+        location.addListener(fixListener)
         speaker.speak("Explore on.")
         main.removeCallbacks(loop)
         main.post(loop)
@@ -146,6 +149,7 @@ class ExploreEngine(
     fun stop(silent: Boolean = false) {
         if (!active) return
         active = false
+        location.removeListener(fixListener)
         generation++
         main.removeCallbacks(loop)
         statusText = "Explore is off."
@@ -222,7 +226,7 @@ class ExploreEngine(
         }
         wasAtSea = false
         loadRoadsFor(f)
-        val moving = (f.speedMps ?: 0.0) >= 0.5 && f.bearing != null
+        val moving = (f.speedMps ?: 0.0) >= 0.3 && f.bearing != null
         if (!moving) debug("missing_movement_or_bearing")
         statusText = if (moving) "Exploring." else "Exploring. Move to hear places on your left and right."
 
@@ -265,7 +269,7 @@ class ExploreEngine(
         if (!force) {
             if (nav.imminentManeuver()) { debug("turn_priority"); return false }
             if (AppGraph.routeTrip.quietForExplore()) { debug("trip_priority"); return false }
-            if (now - lastSpeakMs < 1800) { debug("speech_cooldown"); return false }
+            if (now - lastSpeakMs < 750) { debug("speech_cooldown"); return false }
         }
         val speechGeneration = generation
         if (!speaker.speakExplore(text) { played ->
@@ -376,7 +380,7 @@ class ExploreEngine(
         if (!settings.googleReady || roadBusy || !moving) return false
         val driving = driving(f)
         val moved = Geo.distance(roadLat, roadLon, f.lat, f.lon)
-        if (now - roadLastMs < (if (driving) 5000 else 8000) || moved < 10) return false
+        if (roadLastMs != 0L && (now - roadLastMs < (if (driving) 5000 else 8000) || moved < 10)) return false
         roadBusy = true; roadLastMs = now; roadLat = f.lat; roadLon = f.lon
         val recent = track.toList()
         val requestGeneration = generation
@@ -403,7 +407,7 @@ class ExploreEngine(
                            allowSpeech: Boolean = true): Boolean {
         if (!roadAnnouncements.observe(road, fixTime, strong)) return false
         roadText = "Road: $road."
-        if (!allowSpeech || !moving && lastSpoken.isNotEmpty()) return false
+        if (!allowSpeech) return false
         return roadAnnouncements.announce(road) { complete -> say("On $road$suffix.", complete = complete) }
     }
 
@@ -451,7 +455,7 @@ class ExploreEngine(
         for (j in junctions) {
             if (ri !in j.vertices.keys) continue
             val d = Geo.distance(f.lat, f.lon, j.lat, j.lon)
-            if (d < 6 || d > maxD) continue
+            if (d < 2 || d > maxD) continue
             if (Geo.angleBetween(heading, Geo.bearing(f.lat, f.lon, j.lat, j.lon)) > 35) continue
             // Only real intersections: another road leaves to the left or right (not just a point on a bend).
             if (d < bestD && hasSideRoad(j, ri, heading)) { bestD = d; best = j }

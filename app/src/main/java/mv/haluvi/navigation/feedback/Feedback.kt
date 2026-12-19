@@ -158,13 +158,13 @@ class Haptics(context: Context, private val settings: Settings) {
     val hasVibrator: Boolean get() = vibrator?.hasVibrator() == true
 
     /** Starts the non-stop focus vibration (Lua v32 "shared continuous focus vibration"). */
-    fun startFocus() {
+    fun startFocus(continuous: Boolean = false) {
         if (!settings.vibrationOn || focusRunning || !hasVibrator) return
         // Direction vibration only while Haluvi is on screen.
         if (!mv.haluvi.navigation.AppGraph.uiVisible) return
         focusRunning = true
         val name = settings.focusVibration
-        val effect = if (name == VibrationPatterns.CONTINUOUS || VibrationPatterns.patterns[name] == null) {
+        val effect = if (continuous || name == VibrationPatterns.CONTINUOUS || VibrationPatterns.patterns[name] == null) {
             VibrationEffect.createWaveform(longArrayOf(0, 1000), intArrayOf(0, 255), 0)
         } else {
             VibrationEffect.createWaveform(VibrationPatterns.patterns[name]!!, 0)
