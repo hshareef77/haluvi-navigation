@@ -85,6 +85,7 @@ object AppGraph {
         location.addListener { f -> mv.haluvi.navigation.nav.RoadDetector.onFix(f) }
         location.addListener { f -> runCatching { mv.haluvi.navigation.nav.AirMode.onFix(f) } }
         location.addListener { f -> runCatching { mv.haluvi.navigation.nav.CrossingWatcher.onFix(f) } }
+        location.addListener { f -> runCatching { explore.onNavigationFix(f) } }
         // Explore turned on from a trip screen stops by itself when that trip ends (stopped or arrived).
         val endExploreWithTrip: () -> Unit = {
             if (exploreByTrip && !nav.isActive && !routeTrip.active) {

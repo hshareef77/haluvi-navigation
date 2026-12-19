@@ -26,6 +26,9 @@ import kotlin.math.abs
 class CompassTracker(private val context: Context) : SensorEventListener {
     private val sm = context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
     private val listeners = CopyOnWriteArrayList<(Double) -> Unit>()
+    private val fastListeners = CopyOnWriteArrayList<(Double) -> Unit>()
+    fun addFastListener(l: (Double) -> Unit) { fastListeners.add(l) }
+    fun removeFastListener(l: (Double) -> Unit) { fastListeners.remove(l) }
     private var users = 0
     private var registered = false
 
@@ -132,7 +135,9 @@ class CompassTracker(private val context: Context) : SensorEventListener {
         }
         if (!ok) return
         SensorManager.getOrientation(remapped, orientation)
-        val raw = Geo.normalize(Math.toDegrees(orientation[0].toDouble()) + declination)
+        val magnetic = Geo.normalize(Math.toDegrees(orientation[0].toDouble()))
+        val raw = Geo.normalize(magnetic + declination)
+        fastListeners.forEach { runCatching { it(magnetic) } }
 
         smooth = if (smooth < 0) raw else {
             var delta = raw - smooth

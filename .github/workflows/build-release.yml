@@ -145,9 +145,9 @@ jobs:
           notes_file=$(mktemp)
           printf "%s\n\n" "Haluvi Navigation v$VERSION_NAME, build $VERSION_CODE." > "$notes_file"
           cat >> "$notes_file" <<'RELEASE_NOTES'
-          - Added an accessible offline Qibla Finder with automatic or manual location, compass correction, voice guidance, and alignment vibration.
-          - Improved RTL live bus tracking with adaptive refresh, stable bus rows, next-stop distance, and local arrival estimates when reliable.
-          - RTL dispatch messages are separate from arrival estimates; unchanged coordinates are not assumed to mean a bus is out of service.
+          - Faster Qibla alignment vibration with a one-degree entry and exit tolerance.
+          - More responsive GPS processing and Explore announcements.
+          - Physical road and intersection announcements during navigation, with priority for important road speech.
 
           Physical-device compass, accessibility and real-world route accuracy checks remain pending.
           RELEASE_NOTES

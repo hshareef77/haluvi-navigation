@@ -36,8 +36,24 @@ class QiblaScreen : Screen() {
     private var lastSensorMs = 0L
     private var lastRenderMs = 0L
     private var lastMotion = 0L
+    private var rawMagnetic: Double? = null
+    private var targetBearing: Double? = null
+    private var locationValid = false
+    private fun updateVibration(magnetic: Double) {
+        val g = AppGraph
+        val target = targetBearing
+        val fix = g.location.freshFix(60_000)
+        val valid = locationValid && (!prefs.getBoolean("auto", true) || (fix != null && fix.accuracy <= 1000))
+        val exact = target != null && valid && abs(QiblaMath.turn(Geo.normalize(magnetic + correction), target)) <= 1.0
+        val enabled = g.uiVisible && host.currentScreen() === this && g.compass.available && !g.compass.needsCalibration && !g.nav.isActive && !g.explore.active && !g.routeTrip.active && prefs.getBoolean("vibration", true)
+        if (exact && enabled) {
+            if (!g.haptics.focusRunning) { g.haptics.startFocus(continuous = true); vibrating = g.haptics.focusRunning }
+        } else if (vibrating) { g.haptics.stopFocus(); vibrating = false }
+    }
     private val listener: (Double) -> Unit = { heading ->
         lastSensorMs = SystemClock.elapsedRealtime()
+        rawMagnetic = heading
+        updateVibration(heading)
         if (AppGraph.uiVisible && host.currentScreen() === this && lastSensorMs-lastRenderMs >= 150) {
             lastRenderMs=lastSensorMs; update(heading)
         }
@@ -61,8 +77,9 @@ class QiblaScreen : Screen() {
             host.show { TextScreen("Qibla", listOf("Offline great-circle direction to the Kaaba. Hold the phone flat or upright and turn slowly. Keep away from magnetic objects.", "Based on Qibla MV by Hussain Shareef.")) }
         }
         ui.button(tr("Back", "ފަހަތަށް")) { host.back() }
-        if (!listening) { AppGraph.compass.addListener(listener); listening = true }
+        if (!listening) { AppGraph.compass.addFastListener(listener); listening = true }
         lastHeading = null
+        rawMagnetic = null; targetBearing = null; locationValid = false
         lastSensorMs = 0L
         lastMotion = SystemClock.elapsedRealtime()
         update(AppGraph.compass.heading)
@@ -84,6 +101,7 @@ class QiblaScreen : Screen() {
         val lat = if (auto) fix?.lat else prefs.getString("lat", null)?.toDoubleOrNull()
         val lon = if (auto) fix?.lon else prefs.getString("lon", null)?.toDoubleOrNull()
         if (lat == null || lon == null) {
+            locationValid = false; targetBearing = null
             stopFeedback()
             text(status, tr("Waiting for location. Open Settings to choose a location.", "ސަރަހައްދު ސެޓް ވެފައެއް ނެތް. ސެޓިންގްއަށް ދޭ"))
             text(degrees, ""); text(distance, ""); text(location, "")
@@ -91,6 +109,8 @@ class QiblaScreen : Screen() {
             return
         }
         val target = QiblaMath.bearing(lat, lon)
+        targetBearing = target
+        locationValid = !auto || (fix != null && fix.accuracy <= 1000)
         val correctionLat = lat
         val correctionLon = lon
         val key = Pair(kotlin.math.round(correctionLat*100)/100, kotlin.math.round(correctionLon*100)/100)
@@ -98,7 +118,7 @@ class QiblaScreen : Screen() {
             correction = android.hardware.GeomagneticField(correctionLat.toFloat(),correctionLon.toFloat(),0f,System.currentTimeMillis()).declination.toDouble()
             correctionKey = key
         }
-        val trueHeading = Geo.normalize(g.compass.magneticHeading + correction)
+        val trueHeading = Geo.normalize((rawMagnetic ?: g.compass.magneticHeading) + correction)
         val delta = QiblaMath.turn(trueHeading, target)
         val deg = tr("degrees", "ޑިގުރީ")
         text(degrees, "${tr("Compass", "ސަމުގާ")}: ${Geo.degreesInt(trueHeading)} $deg. ${tr("Qibla", "ޤިބްލަ")}: ${Geo.degreesInt(target)} $deg.")
@@ -113,15 +133,13 @@ class QiblaScreen : Screen() {
         val old = lastHeading
         if (old == null || abs(QiblaMath.turn(old,trueHeading)) >= 1.0) { lastMotion = now; lastHeading = trueHeading }
         val stable = now-lastMotion >= 600
-        val exact = abs(delta) <= (if (aligned) 2.0 else 1.0)
+        val exact = abs(delta) <= 1.0
         val message = if (exact) tr("Qibla aligned","ޤިބްލަ ދިމާވެއްޖެ") else
             "${if(delta < 0) tr("Turn left","ވާތްފަރާތަށް އަނބުރާލާ") else tr("Turn right","ކަނާތްފަރާތަށް އަނބުރާލާ")} ${abs(delta).roundToInt()} $deg"
         text(status,message)
         dial?.setDirection(delta.toFloat(),exact)
         val exclusive = g.uiVisible && !g.nav.isActive && !g.explore.active && !g.routeTrip.active
-        if (exact && exclusive && prefs.getBoolean("vibration",true)) {
-            if (!g.haptics.focusRunning) { g.haptics.startFocus(); vibrating = g.haptics.focusRunning }
-        } else if (vibrating) { g.haptics.stopFocus(); vibrating = false }
+        rawMagnetic?.let { updateVibration(it) }
         if (exclusive && prefs.getBoolean("voice",true) && stable &&
             ((exact && !aligned) || (stable && !wasStable) || now-lastSpeech>=3000)) {
             host.speak(message); lastSpeech=now
@@ -130,7 +148,7 @@ class QiblaScreen : Screen() {
     }
     override fun onSecond() { update(AppGraph.compass.heading) }
     override fun onDispose() {
-        if (listening) AppGraph.compass.removeListener(listener)
+        if (listening) AppGraph.compass.removeFastListener(listener)
         listening=false
         stopFeedback()
     }

@@ -30,6 +30,7 @@ class Speaker(context: Context, private val settings: Settings) {
     private val main = Handler(Looper.getMainLooper())
     private var exploreRequest: Pair<String, (Boolean) -> Unit>? = null
     private var exploreSequence = 0L
+    private var explorePriority = 0
     private lateinit var tts: TextToSpeech
 
     init { connect() }
@@ -104,12 +105,15 @@ class Speaker(context: Context, private val settings: Settings) {
     }
 
     /** Explore only submits a current event when the engine can speak it without interrupting guidance. */
-    fun speakExplore(text: String, complete: (Boolean) -> Unit): Boolean {
+    fun speakExplore(text: String, priority: Int = 0, complete: (Boolean) -> Unit): Boolean {
         if (!settings.voiceOn || !mv.haluvi.navigation.AppGraph.feedbackAllowed || !ready) return false
-        if (exploreRequest != null || runCatching { tts.isSpeaking }.getOrDefault(true)) return false
+        val interrupt = exploreRequest != null && priority > explorePriority
+        if (!interrupt && (exploreRequest != null || runCatching { tts.isSpeaking }.getOrDefault(true))) return false
+        if (interrupt) finishExplore(false)
         val id = "explore:${++exploreSequence}"
         exploreRequest = id to complete
-        if (!speakNow(text, flush = false, id = id)) {
+        explorePriority = priority
+        if (!speakNow(text, flush = interrupt, id = id)) {
             finishExplore(false)
             return false
         }
@@ -124,6 +128,7 @@ class Speaker(context: Context, private val settings: Settings) {
     private fun finishExplore(played: Boolean) {
         val request = exploreRequest ?: return
         exploreRequest = null
+        explorePriority = 0
         request.second(played)
     }
 
@@ -158,13 +163,13 @@ class Haptics(context: Context, private val settings: Settings) {
     val hasVibrator: Boolean get() = vibrator?.hasVibrator() == true
 
     /** Starts the non-stop focus vibration (Lua v32 "shared continuous focus vibration"). */
-    fun startFocus() {
+    fun startFocus(continuous: Boolean = false) {
         if (!settings.vibrationOn || focusRunning || !hasVibrator) return
         // Direction vibration only while Haluvi is on screen.
         if (!mv.haluvi.navigation.AppGraph.uiVisible) return
         focusRunning = true
         val name = settings.focusVibration
-        val effect = if (name == VibrationPatterns.CONTINUOUS || VibrationPatterns.patterns[name] == null) {
+        val effect = if (continuous || name == VibrationPatterns.CONTINUOUS || VibrationPatterns.patterns[name] == null) {
             VibrationEffect.createWaveform(longArrayOf(0, 1000), intArrayOf(0, 255), 0)
         } else {
             VibrationEffect.createWaveform(VibrationPatterns.patterns[name]!!, 0)

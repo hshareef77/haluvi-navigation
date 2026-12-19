@@ -141,6 +141,7 @@ class LocationTracker(private val context: Context) {
         val locElapsed = loc.elapsedRealtimeNanos / 1_000_000
         val acc = if (loc.hasAccuracy() && loc.accuracy > 0) loc.accuracy.toDouble() else 999.0
         val prev = fix
+        if (prev != null && locElapsed > 0 && locElapsed <= prev.elapsedMs) return
 
         val isGps = loc.provider == LocationManager.GPS_PROVIDER
         if (isGps && acc <= 30) lastGoodGpsMs = now
@@ -200,7 +201,7 @@ class LocationTracker(private val context: Context) {
             if ((speed ?: 0.0) < 2.5 && recentGps.size >= 2) {
                 var w = 0.0; var sLat = 0.0; var sLon = 0.0
                 recentGps.forEachIndexed { i, p ->
-                    val wi = (1.0 / (p[2] * p[2]).coerceAtLeast(1.0)) * (1.0 + i) // newer and more accurate count more
+                    val wi = (1.0 / (p[2] * p[2]).coerceAtLeast(1.0)) * (1 shl (2 * i)) // newer and more accurate count more
                     w += wi; sLat += p[0] * wi; sLon += p[1] * wi
                 }
                 lat = sLat / w; lon = sLon / w
