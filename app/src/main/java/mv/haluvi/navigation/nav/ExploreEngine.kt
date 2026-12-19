@@ -114,6 +114,25 @@ class ExploreEngine(
     }
 
     private val fixListener: (Fix) -> Unit = { if (active) runCatching { step() } }
+    private var navigationTarget: Destination? = null
+    private val tracking: Boolean get() = active || (nav.target?.kind == NavKind.PLACE && settings.turnAnnouncementsOn)
+
+    /** Reuse the same physical road matching during navigation, without enabling place exploration. */
+    fun onNavigationFix(f: Fix) {
+        val target = nav.target?.takeIf { it.kind == NavKind.PLACE && settings.turnAnnouncementsOn }
+        if (target != navigationTarget) {
+            navigationTarget = target
+            if (!active) {
+                generation++; roadAnnouncements.reset(); spokenJunctions.clear(); passedJunctions.clear()
+                currentRoadIndex = -1; currentRoadBearing = null; lastFixTime = Long.MIN_VALUE
+                pendingCrossing = null; track.clear(); onlineRoad = null; roadLastMs = 0L
+            }
+        }
+        if (target != null && !active) step()
+    }
+    private data class PendingCrossing(val junction: Junction, val heading: Double, val names: String, val road: String)
+    private var pendingCrossing: PendingCrossing? = null
+    private val passedJunctions = HashMap<String, Long>()
 
     private val loop = object : Runnable {
         override fun run() {
@@ -135,7 +154,7 @@ class ExploreEngine(
         roadAnnouncements.reset(); onlineRoad = null; currentRoadIndex = -1; currentRoadBearing = null
         lastFixTime = Long.MIN_VALUE; wasAtSea = false; track.clear(); roadsChecked = false; roadsIslandKey = ""
         crossing = false; islandCandidate = null; islandArrivalQueued = false
-        spokenPlaces.clear(); spokenJunctions.clear(); googlePlaces = emptyList(); googleLastMs = 0
+        spokenPlaces.clear(); spokenJunctions.clear(); passedJunctions.clear(); pendingCrossing = null; googlePlaces = emptyList(); googleLastMs = 0
         roadText = ""; lastSpoken = ""
         statusText = "Explore is on. Waiting for good GPS."
         NavigationService.ensureRunning(context)
@@ -185,10 +204,11 @@ class ExploreEngine(
             debug(if (f == null || f.ageMs !in 0..9000) "gps_age" else "gps_accuracy")
             goodCount = 0
             if (badSinceMs == 0L) badSinceMs = now
+            pendingCrossing = null
             if (!paused && now - badSinceMs >= 8000) {
                 paused = true
                 statusText = "GPS is weak. Explore paused."
-                say("GPS is weak. Explore paused.", force = true)
+                if (active) say("GPS is weak. Explore paused.", force = true)
             } else if (!paused) {
                 statusText = "Waiting for good GPS."
             }
@@ -205,7 +225,7 @@ class ExploreEngine(
         if (paused) {
             if (goodCount < 2) return
             paused = false
-            say("GPS good. Explore on.", force = true)
+            if (active) say("GPS good. Explore on.", force = true)
         }
         val surface = SurfaceClassifier.classify(f)
         if (surface == LocationSurface.Sea) {
@@ -219,7 +239,7 @@ class ExploreEngine(
                 track.clear()
             }
             wasAtSea = true
-            crossing = false; islandCandidate = null
+            crossing = false; islandCandidate = null; pendingCrossing = null
             debug("sea_classification")
             notifyChanged()
             return
@@ -231,13 +251,13 @@ class ExploreEngine(
         statusText = if (moving) "Exploring." else "Exploring. Move to hear places on your left and right."
 
         // One announcement per step, in priority order: road > intersection > place.
-        val spokeTransition = announceIslandEntry(surface, f)
+        val spokeTransition = active && announceIslandEntry(surface, f)
         val spokeRoad = checkRoad(f, moving, surface as? LocationSurface.Bridge, allowSpeech = !spokeTransition)
         if (!spokeRoad && moving) {
-            val spokeJunction = checkJunction(f)
-            if (!spokeJunction) checkPlaces(f)
+            val spokeJunction = checkPassedJunction(f) || checkJunction(f)
+            if (!spokeJunction && active) checkPlaces(f)
         }
-        if (moving && !hasMapRoads) fetchGooglePlaces(f)
+        if (active && moving && !hasMapRoads) fetchGooglePlaces(f)
         notifyChanged()
     }
 
@@ -265,15 +285,15 @@ class ExploreEngine(
         return islandArrivalQueued
     }
 
-    private fun say(text: String, force: Boolean = false, complete: (Boolean) -> Unit = {}): Boolean {
+    private fun say(text: String, force: Boolean = false, priority: Int = 0, complete: (Boolean) -> Unit = {}): Boolean {
         if (!force) {
             if (nav.imminentManeuver()) { debug("turn_priority"); return false }
             if (AppGraph.routeTrip.quietForExplore()) { debug("trip_priority"); return false }
-            if (now - lastSpeakMs < 750) { debug("speech_cooldown"); return false }
+            if (priority == 0 && now - lastSpeakMs < 750) { debug("speech_cooldown"); return false }
         }
         val speechGeneration = generation
-        if (!speaker.speakExplore(text) { played ->
-                val current = speechGeneration == generation && active
+        if (!speaker.speakExplore(text, priority) { played ->
+                val current = speechGeneration == generation && tracking
                 if (current && played) lastSpoken = text
                 if (current && !played) debug("speech_interrupted")
                 complete(current && played)
@@ -392,7 +412,7 @@ class ExploreEngine(
             }
             roadBusy = false
             val latest = location.fix
-            if (!active || generation != requestGeneration || currentRoadIndex >= 0 || latest == null ||
+            if (!tracking || generation != requestGeneration || currentRoadIndex >= 0 || latest == null ||
                 driving(latest) != driving || f.ageMs !in 0..12_000 || Geo.distance(f.lat, f.lon, latest.lat, latest.lon) > 30) {
                 debug("stale_road_result")
                 return@launch
@@ -408,7 +428,7 @@ class ExploreEngine(
         if (!roadAnnouncements.observe(road, fixTime, strong)) return false
         roadText = "Road: $road."
         if (!allowSpeech) return false
-        return roadAnnouncements.announce(road) { complete -> say("On $road$suffix.", complete = complete) }
+        return roadAnnouncements.announce(road) { complete -> say("On $road$suffix.", priority = 2, complete = complete) }
     }
 
     /** The way you walk along your road: the road's direction nearest to your movement. */
@@ -463,7 +483,7 @@ class ExploreEngine(
         val j = best ?: return false
         val directionKey = ((heading + 22.5).toInt() / 45) % 8
         val eventKey = "${j.key}:$directionKey"
-        if (spokenJunctions[eventKey]?.let { now - it < 180_000 } == true) return false
+        
         // Which way each other road leaves the intersection, seen from your direction.
         val left = LinkedHashSet<String>(); val right = LinkedHashSet<String>()
         var anyLeft = false; var anyRight = false
@@ -498,7 +518,23 @@ class ExploreEngine(
             else -> return false // the road only continues (a bend), nothing to say
         }
         val full = trafficFrom?.let { text.removeSuffix(".") + ", one-way, traffic from your $it." } ?: text
-        return say(full) { played -> if (played) spokenJunctions[eventKey] = now }
+        val names = (left + right).joinToString(" and ")
+        if (anyLeft && anyRight && names.isNotBlank() && pendingCrossing?.junction?.key != j.key && passedJunctions[j.key]?.let { now - it < 60_000 } != true) {
+            pendingCrossing = PendingCrossing(j, heading, names, roadAnnouncements.confirmed)
+        }
+        if (spokenJunctions[eventKey]?.let { now - it < 60_000 } == true) return false
+        return say(full, priority = 1) { played -> if (played) spokenJunctions[eventKey] = now }
+    }
+
+    private fun checkPassedJunction(f: Fix): Boolean {
+        val p = pendingCrossing ?: return false
+        val d = Geo.distance(f.lat, f.lon, p.junction.lat, p.junction.lon)
+        if (d > (if (driving(f)) 100 else 35) || !p.road.equals(roadAnnouncements.confirmed, true)) { pendingCrossing = null; return false }
+        val bearing = Geo.bearing(f.lat, f.lon, p.junction.lat, p.junction.lon)
+        if (f.accuracy > 15 || d < maxOf(4.0, f.accuracy * 0.6) || Geo.angleBetween(p.heading, bearing) < 120 || Geo.angleBetween(p.heading, f.bearing ?: return false) > 40) return false
+        return say("Passed ${p.names}.", priority = 1) { played ->
+            if (played && pendingCrossing === p) { passedJunctions[p.junction.key] = now; pendingCrossing = null }
+        }
     }
 
     // ---------------- places ----------------
