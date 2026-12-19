@@ -64,7 +64,8 @@ internal object SurfaceClassifier {
             g.shapes.isEmpty -> LocationSurface.Unknown
             else -> {
                 val near = g.shapes.nearby(f.lat, f.lon, 10_000.0).firstOrNull()
-                if (near == null || (g.shapes.has(near.island.key) && near.shore > maxOf(55.0, f.accuracy * 2.0)))
+                val missingNearbyBoundary = g.islands.within(f.lat, f.lon, 1500.0).any { !g.shapes.has(it.island.key) }
+                if (!missingNearbyBoundary && (near == null || (g.shapes.has(near.island.key) && near.shore > maxOf(55.0, f.accuracy * 2.0))))
                     LocationSurface.Sea else LocationSurface.Unknown
             }
         }
